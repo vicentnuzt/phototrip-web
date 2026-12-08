@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Biểu tượng máy ảnh đơn giản, vùng an toàn 66dp ở giữa khung 108dp -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F2EFE8"
+        android:pathData="M36,40h8l4,-6h12l4,6h8a6,6 0,0 1,6 6v24a6,6 0,0 1,-6 6H36a6,6 0,0 1,-6 -6V46a6,6 0,0 1,6 -6z" />
+    <path
+        android:fillColor="#1F3A34"
+        android:pathData="M54,47a11,11 0,1 0,0.01 0z" />
+    <path
+        android:fillColor="#E0A458"
+        android:pathData="M54,51a7,7 0,1 0,0.01 0z" />
+</vector>
