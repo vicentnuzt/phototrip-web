@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoTrip Web</title>
+<meta name="claude:search" content="Web app duyệt và lọc ảnh theo chuyến đi, đọc thư mục thư viện do app PhotoTrip trên tablet tạo ra. Người dùng mở thư mục ảnh, xem lưới ảnh thu nhỏ, lọc ảnh mờ hoặc nhắm mắt, chọn Giữ hay Loại, so sánh ảnh và xem thống kê tiêu cự, khẩu, ISO. Giao diện giống trình quản lý ảnh kiểu Lightroom thu gọn, nền sáng hoặc tối.">
+<meta name="theme-color" content="#1f3a34">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+/* VOICE: công cụ làm việc với ảnh, gọn và yên lặng để ảnh là nhân vật chính
+   IDEA: bàn soi phim (light table) — tờ contact sheet, ảnh được đánh dấu giữ / loại
+   PICTURE: lưới ảnh thu nhỏ chính là hình ảnh của trang
+   COLOUR and TYPE: xanh rêu đậm của icon app + hổ phách làm điểm nhấn; chữ hệ thống để chạy offline
+   LAYOUT: thanh trên dính, nội dung rộng tối đa 1440px, lưới tự co từ 3 cột (điện thoại) đến 8+ cột */
+:root{--bg:#f2f1ec;--panel:#fff;--ink:#171a18;--mute:#5b625e;--line:#dcd9d1;--acc:#1f3a34;--acc-ink:#fff;--amber:#c98a3a;--keep:#2e7d32;--rej:#c62828;--chip:#e7e5de;--shade:rgba(0,0,0,.55);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111312;--panel:#1a1d1b;--ink:#ecebe6;--mute:#a2a8a4;--line:#2c312e;--acc:#8fc1ae;--acc-ink:#0d1916;--amber:#e0a458;--keep:#5cb860;--rej:#ef6b6b;--chip:#252a27;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#111312;--panel:#1a1d1b;--ink:#ecebe6;--mute:#a2a8a4;--line:#2c312e;--acc:#8fc1ae;--acc-ink:#0d1916;--amber:#e0a458;--keep:#5cb860;--rej:#ef6b6b;--chip:#252a27;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:0 14px;min-height:44px}
+button.pri{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.wrap{max-width:1440px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-left))}
+.muted{color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
+header .wrap{display:flex;align-items:center;gap:12px;min-height:60px;flex-wrap:wrap;padding-block:6px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;margin-right:auto}
+.brand svg{width:30px;height:30px;flex:none}
+nav{display:flex;gap:4px}
+nav button{border:0;background:transparent;min-height:40px;border-radius:999px}
+nav button[aria-current=page]{background:var(--chip);font-weight:600}
+.lib{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px}
+.lib b{color:var(--ink);font-weight:600}
+.pill{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--chip)}
+.pill.rw{background:color-mix(in srgb,var(--keep) 20%,transparent);color:var(--keep)}
+@media (max-width:600px){header .wrap{min-height:52px}.brand{font-size:16px}.lib>span:first-child{display:none}.lib button{min-height:36px}}
+</style>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" rx="24" fill="#1f3a34"/><path fill="#f2efe8" d="M36 40h8l4-6h12l4 6h8a6 6 0 0 1 6 6v24a6 6 0 0 1-6 6H36a6 6 0 0 1-6-6V46a6 6 0 0 1 6-6z"/><circle cx="54" cy="58" r="11" fill="#1f3a34"/><circle cx="54" cy="58" r="7" fill="#e0a458"/></svg>
+      PhotoTrip
+    </div>
+    <nav id="nav" hidden>
+      <button data-go="trips">Chuyến đi</button>
+      <button data-go="stats">Thống kê</button>
+    </nav>
+    <div class="lib" id="libInfo" hidden></div>
+  </div>
+</header>
+
+<style>
+main{padding-block:20px 80px}
+.start{display:grid;gap:24px;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:center;min-height:calc(100vh - 180px)}
+.start h1{font-size:clamp(30px,4.5vw,48px);line-height:1.08;margin:0 0 14px;text-wrap:balance}
+.start p{max-width:60ch;margin:0 0 12px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}
+.howto{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 20px}
+.howto h2{font-size:16px;margin:0 0 8px}
+.howto ul{margin:0;padding-left:20px}
+.howto li{margin:4px 0}
+.sheet{position:relative;aspect-ratio:4/3;border-radius:18px;background:#1b1d1c;padding:18px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;box-shadow:0 18px 50px -20px rgba(0,0,0,.5)}
+.sheet i{border-radius:6px;display:block;position:relative;overflow:hidden}
+.sheet i.k{outline:3px solid #5cb860;outline-offset:-3px}
+.sheet i.x{opacity:.35}
+@media (max-width:760px){.start{grid-template-columns:1fr;min-height:0}.sheet{order:-1;aspect-ratio:16/9}}
+</style>
+<main class="wrap" id="app">
+  <section class="start" id="start">
+    <div>
+      <h1>Duyệt và lọc ảnh chuyến đi trên mọi thiết bị</h1>
+      <p>Mở thư mục thư viện mà app PhotoTrip trên tablet đã tạo (trên thẻ nhớ hoặc ổ SSD). Ảnh chỉ được đọc trên máy này, không tải lên đâu cả.</p>
+      <div class="actions" id="openActions"></div>
+      <div class="howto">
+        <h2>Mở thư viện ở đâu?</h2>
+        <ul>
+          <li><b>PC (Chrome, Edge):</b> cắm thẻ microSD hoặc SSD, bấm “Mở thư mục thư viện”, chọn thư mục <i>PhotoTrip</i>. Thay đổi Giữ / Loại được lưu thẳng vào <i>trip.json</i>.</li>
+          <li><b>iPhone, iPad:</b> cắm SSD vào cổng USB-C, bấm “Chọn thư mục”, chọn một thư mục chuyến đi trong app Tệp. Chế độ chỉ đọc: lựa chọn được giữ trên máy này và tải ra được <i>trip.json</i>.</li>
+          <li><b>Mac (Safari, Firefox):</b> giống iPhone. Dùng Chrome để lưu thẳng vào thư mục.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="sheet" aria-hidden="true" id="sheet"></div>
+  </section>
+  <section id="view" hidden></section>
+</main>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:4px 0 14px}
+.bar h1{font-size:clamp(22px,3vw,32px);line-height:1.1;margin:0;margin-right:auto}
+.cards{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;cursor:pointer;text-align:left;padding:0;display:block;width:100%}
+.card .cov{aspect-ratio:3/2;background:var(--chip);display:grid;grid-template-columns:2fr 1fr;grid-template-rows:1fr 1fr;gap:2px}
+.card .cov img{width:100%;height:100%;object-fit:cover;display:block;background:var(--chip)}
+.card .cov img:first-child{grid-row:1/3}
+.card .meta{padding:12px 14px 14px}
+.card h2{font-size:18px;margin:0 0 2px}
+.card .nums{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:14px;margin-top:6px}
+.k{color:var(--keep)}.x{color:var(--rej)}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}
+.chips button{flex:none;border-radius:999px;min-height:36px;font-size:14px;background:var(--chip);border-color:transparent}
+.chips button[aria-pressed=true]{background:var(--acc);color:var(--acc-ink)}
+.tools{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:8px 0 14px;font-size:14px}
+.tools label{display:flex;align-items:center;gap:8px}
+.tools input[type=range]{width:150px;accent-color:var(--acc)}
+.grid{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+@media (max-width:600px){.grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}}
+.tile{position:relative;aspect-ratio:3/2;border-radius:8px;overflow:hidden;background:var(--chip);cursor:pointer;outline:3px solid transparent;outline-offset:-3px}
+.tile img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .25s}
+.tile img.on{opacity:1}
+.tile.r1{outline-color:var(--keep)}
+.tile.r-1 img{opacity:.35}
+.tags{position:absolute;left:4px;top:4px;display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.tag{font-size:11px;line-height:1.4;padding:0 6px;border-radius:5px;background:rgba(0,0,0,.62);color:#fff;white-space:nowrap}
+.tag.blur{background:#b3261e}.tag.eye{background:#7b5800}.tag.best{background:#1f3a34}
+.nm{position:absolute;left:4px;bottom:4px;font-size:11px;color:#fff;background:rgba(0,0,0,.45);padding:0 5px;border-radius:4px}
+.rb{position:absolute;right:4px;bottom:4px;display:flex;gap:4px}
+.rb button{min-height:32px;width:32px;padding:0;border-radius:50%;border:0;background:rgba(0,0,0,.5);color:#fff;font-size:15px;line-height:1}
+.rb button.on.ok{background:var(--keep)}.rb button.on.no{background:var(--rej)}
+@media (max-width:600px){.nm,.rb{display:none}.tag{font-size:10px}}
+.empty{padding:60px 0;text-align:center;color:var(--mute)}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+</style>
+
+<style>
+.dash{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.box h2{font-size:16px;margin:0 0 10px}
+.sum{grid-column:1/-1;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+.sum div{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.sum b{display:block;font-size:clamp(22px,3vw,30px);line-height:1.15;font-variant-numeric:tabular-nums}
+.sum span{font-size:13px;color:var(--mute)}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.2em;align-items:center;gap:8px;font-size:13px;margin:5px 0}
+.row .lb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .tr{height:14px;border-radius:4px;background:var(--chip);overflow:hidden}
+.row .tr i{display:block;height:100%;background:var(--acc);border-radius:4px}
+.row .n{text-align:right;font-variant-numeric:tabular-nums}
+</style>
+
+<style>
+#viewer{position:fixed;inset:0;z-index:50;background:#0b0c0b;color:#eee;display:flex;flex-direction:column}
+#viewer[hidden]{display:none}
+.vtop{display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;font-size:14px}
+.vtop .t{margin-right:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.vtop button,.vbot button{background:#222;border-color:#333;color:#eee}
+.stage{flex:1;display:flex;gap:6px;min-height:0;position:relative;padding:0 6px}
+.pane{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;position:relative}
+.pane img,.pane video{max-width:100%;max-height:100%;object-fit:contain}
+.pane .lbl{position:absolute;top:6px;left:6px;font-size:12px;background:rgba(0,0,0,.6);padding:0 6px;border-radius:4px}
+.nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;width:48px;height:64px;border-radius:12px;border:0;background:rgba(255,255,255,.08);color:#fff;font-size:26px}
+.nav.l{left:8px}.nav.r{right:8px}
+.vbot{padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+.vbot .info{font-size:13px;color:#bbb}
+.vbot .btns{display:flex;flex-wrap:wrap;gap:8px}
+.vbot button.ok.on{background:var(--keep);border-color:var(--keep);color:#fff}
+.vbot button.no.on{background:var(--rej);border-color:var(--rej);color:#fff}
+.keys{font-size:12px;color:#888}
+@media (max-width:600px){.keys{display:none}.nav{width:40px;height:52px}}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;z-index:60;max-width:min(92vw,560px);box-shadow:0 8px 30px rgba(0,0,0,.3)}
+#toast[hidden]{display:none}
+</style>
+<div id="viewer" hidden role="dialog" aria-modal="true" aria-label="Xem ảnh">
+  <div class="vtop"><span class="t" id="vTitle"></span><button id="vCmp" aria-pressed="false">So sánh</button><button id="vClose" aria-label="Đóng">Đóng</button></div>
+  <div class="stage" id="stage">
+    <button class="nav l" id="vPrev" aria-label="Ảnh trước">‹</button>
+    <div class="pane" id="paneA"></div>
+    <div class="pane" id="paneB" hidden></div>
+    <button class="nav r" id="vNext" aria-label="Ảnh sau">›</button>
+  </div>
+  <div class="vbot">
+    <div class="info" id="vInfo"></div>
+    <div class="btns">
+      <button class="no" id="vRej">✕ Loại</button>
+      <button class="ok" id="vKeep">✓ Giữ</button>
+      <button id="vClear">Bỏ chọn</button>
+      <span class="keys">Phím: ← → chuyển ảnh · K giữ · X loại · U bỏ chọn · C so sánh · Esc đóng</span>
+    </div>
+  </div>
+</div>
+<div id="toast" hidden role="status"></div>
+<input type="file" id="pickDir" webkitdirectory multiple hidden>
+<input type="file" id="pickFiles" multiple hidden accept=".json,.jpg,.jpeg,.hif,.heic,.raf,.cr2,.cr3,.nef,.nrw,.arw,.rw2,.orf,.dng,.pef,.srw,.mov,.mp4,.mts,image/*,video/*">
+
+<script>
+{
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const FRAMED = (() => { try { return window.self !== window.top; } catch { return true; } })();
+const HAS_FSA = 'showDirectoryPicker' in window && !FRAMED;
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const FORCE_EXIF = new URLSearchParams(location.search).has('exifthumbs');
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const idb = (() => {
+  let p;
+  const open = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open('phototrip-web', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('thumbs'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const op = async (st, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(st, mode); const q = fn(t.objectStore(st));
+      t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error);
+    });
+  };
+  return {
+    get: (st, k) => op(st, 'readonly', o => o.get(k)).catch(() => undefined),
+    set: (st, k, v) => op(st, 'readwrite', o => o.put(v, k)).catch(() => {}),
+  };
+})();
+
+let toastT;
+function toast(msg, ms = 3200) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); }
+
+/* ---------- Định dạng ---------- */
+const vi = 'vi-VN';
+const fmtDay = ms => ms ? new Date(ms).toLocaleDateString(vi, { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+const fmtRange = (a, b) => fmtDay(a) === fmtDay(b) ? fmtDay(a) : `${fmtDay(a)} – ${fmtDay(b)}`;
+const p2 = n => String(n).padStart(2, '0');
+const fmtTime = ms => { const d = new Date(ms); return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())} ${p2(d.getDate())}/${p2(d.getMonth() + 1)}`; };
+const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.round(b / 1e3) + ' KB';
+const fmtF = f => 'f/' + (Math.round(f * 10) % 10 === 0 ? Math.round(f) : f.toFixed(1));
+const fmtExp = s => s >= 1 ? s.toFixed(1) + 's' : '1/' + Math.round(1 / s);
+const fmtDur = ms => ms ? `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}` : '';
+
+/* ---------- Nguồn file ---------- */
+class FsaSource {
+  constructor(dir) { this.dir = dir; this.subs = new Map(); this.writable = true; }
+  async sub(name, create = false) {
+    if (this.subs.get(name) || (this.subs.has(name) && !create)) return this.subs.get(name);
+    let d = null;
+    try { d = await this.dir.getDirectoryHandle(name, { create }); } catch {}
+    this.subs.set(name, d);
+    if (!d && create) throw new Error('Không tạo được thư mục ' + name);
+    return d;
+  }
+  async getFile(rel) {
+    try {
+      const parts = rel.split('/'); const name = parts.pop();
+      const d = parts.length ? await this.sub(parts[0]) : this.dir;
+      if (!d) return null;
+      return await (await d.getFileHandle(name)).getFile();
+    } catch { return null; }
+  }
+  async writeText(name, text) {
+    const w = await (await this.dir.getFileHandle(name, { create: true })).createWritable();
+    await w.write(text); await w.close();
+  }
+  async copyInto(folder, name, file) {
+    const d = await this.sub(folder, true);
+    try { const ex = await (await d.getFileHandle(name)).getFile(); if (ex.size === file.size) return false; } catch {}
+    const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+    await file.stream().pipeTo(w); return true;
+  }
+}
+class ListSource {
+  constructor(map) {
+    this.map = map; this.writable = false; this.byName = new Map();
+    for (const [rel, f] of map) { const n = rel.split('/').pop().toLowerCase(); if (!this.byName.has(n)) this.byName.set(n, f); }
+  }
+  async getFile(rel) {
+    if (this.map.has(rel)) return this.map.get(rel);
+    if (rel.startsWith('.thumbs/')) return null;
+    return this.byName.get(rel.split('/').pop().toLowerCase()) || null;
+  }
+}
+
+/* ---------- Trạng thái ---------- */
+const S = { lib: null, view: 'trips', trip: null, filter: 'all', ratio: store.get('pt:ratio', 0.35) };
+const FILTERS = [['all', 'Tất cả'], ['unrated', 'Chưa chọn'], ['keep', 'Giữ'], ['rej', 'Loại'], ['blur', 'Mờ'], ['eyes', 'Nhắm mắt'], ['best', 'Tốt nhất mỗi nhóm'], ['video', 'Video']];
+
+function normShot(o) {
+  const a = o.analysis || null;
+  return {
+    key: String(o.key), base: String(o.base || o.key), kind: o.kind === 'video' ? 'video' : 'photo',
+    jpeg: o.jpeg, raw: o.raw, heif: o.heif, video: o.video, takenAt: +o.takenAt || 0, bytes: +o.bytes || 0,
+    width: o.width, height: o.height, focal: o.focal, fNumber: o.fNumber, exposure: o.exposure, iso: o.iso,
+    model: o.model, lens: o.lens, durationMs: o.durationMs,
+    analyzed: !!a, sharpness: a?.sharpness, eyesClosed: a?.eyesClosed === true, faces: a?.faces,
+    group: a?.group || null, best: !!a?.best, rating: o.rating | 0,
+  };
+}
+function makeTrip(id, json, source) {
+  const t = json.trip || {};
+  const trip = { id, name: t.name || id, startAt: +t.startAt || 0, endAt: +t.endAt || 0, shots: (json.shots || []).map(normShot), source, json };
+  if (!source.writable) {
+    const ov = store.get('pt:r:' + id, null);
+    if (ov) for (const s of trip.shots) if (s.key in ov) s.rating = ov[s.key];
+  }
+  trip.shots.sort((a, b) => a.takenAt - b.takenAt || a.base.localeCompare(b.base));
+  return trip;
+}
+
+async function loadFromDirHandle(root) {
+  const trips = [];
+  const readTrip = async (dir, id) => {
+    try {
+      const f = await (await dir.getFileHandle('trip.json')).getFile();
+      trips.push(makeTrip(id, JSON.parse(await f.text()), new FsaSource(dir)));
+    } catch {}
+  };
+  await readTrip(root, root.name);
+  if (!trips.length) for await (const [name, h] of root.entries()) if (h.kind === 'directory' && !name.startsWith('.')) await readTrip(h, name);
+  return trips;
+}
+
+async function loadFromFiles(files) {
+  const list = [...files];
+  const jsons = list.filter(f => f.name === 'trip.json');
+  const trips = [];
+  for (const j of jsons) {
+    const rel = j.webkitRelativePath || '';
+    const root = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) : '';
+    const map = new Map();
+    for (const f of list) {
+      const p = f.webkitRelativePath || f.name;
+      if (!root) map.set(p, f); else if (p.startsWith(root)) map.set(p.slice(root.length), f);
+    }
+    const id = root ? root.slice(0, -1).split('/').pop() : 'Chuyến đi';
+    try { trips.push(makeTrip(id, JSON.parse(await j.text()), new ListSource(map))); } catch {}
+  }
+  return trips;
+}
+
+function setLibrary(name, trips, mode) {
+  trips.sort((a, b) => b.startAt - a.startAt);
+  S.lib = { name, trips, mode };
+  $('#start').hidden = true; $('#view').hidden = false; $('#nav').hidden = false;
+  const li = $('#libInfo'); li.hidden = false;
+  li.innerHTML = `<span>Thư viện: <b>${esc(name)}</b></span><span class="pill ${mode === 'rw' ? 'rw' : ''}">${mode === 'rw' ? 'lưu thẳng vào thư mục' : mode === 'demo' ? 'dữ liệu mẫu' : 'chỉ đọc'}</span><button id="reopen">Đổi</button>`;
+  $('#reopen').onclick = () => { location.hash = ''; location.reload(); };
+  route();
+}
+
+/* ---------- Mở thư viện ---------- */
+async function openFsa(handle) {
+  try {
+    const root = handle || await window.showDirectoryPicker({ id: 'photolib', mode: 'readwrite' });
+    if (handle && (await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
+    const trips = await loadFromDirHandle(root);
+    if (!trips.length) return toast('Không thấy trip.json. Hãy chọn thư mục thư viện (PhotoTrip) hoặc một thư mục chuyến đi.', 6000);
+    idb.set('kv', 'lib', root);
+    setLibrary(root.name, trips, 'rw');
+  } catch (e) { if (e.name !== 'AbortError') toast('Không mở được thư mục: ' + e.message, 6000); }
+}
+$('#pickDir').onchange = $('#pickFiles').onchange = async e => {
+  const files = e.target.files; if (!files?.length) return;
+  const trips = await loadFromFiles(files);
+  if (!trips.length) return toast('Không thấy trip.json trong các file đã chọn.', 6000);
+  const first = files[0].webkitRelativePath?.split('/')[0];
+  setLibrary(first || trips[0].name, trips, 'ro');
+};
+
+async function renderOpenActions() {
+  const box = $('#openActions'); const parts = [];
+  if (HAS_FSA) parts.push('<button class="pri" data-open="fsa">Mở thư mục thư viện</button>');
+  parts.push(`<button ${HAS_FSA ? '' : 'class="pri"'} data-open="dir">Chọn thư mục${HAS_FSA ? ' (chỉ đọc)' : ''}</button>`);
+  parts.push('<button data-open="files">Chọn file của một chuyến đi</button>');
+  parts.push('<button data-open="demo">Xem thử với dữ liệu mẫu</button>');
+  box.innerHTML = parts.join('');
+  if (HAS_FSA) {
+    const h = await idb.get('kv', 'lib');
+    if (h) {
+      const b = document.createElement('button'); b.className = 'pri'; b.textContent = 'Mở lại “' + h.name + '”';
+      b.onclick = () => openFsa(h); box.prepend(b);
+      box.querySelector('[data-open=fsa]').classList.remove('pri');
+    }
+  }
+}
+$('#openActions').onclick = e => {
+  const k = e.target.closest('[data-open]')?.dataset.open;
+  if (k === 'fsa') openFsa();
+  if (k === 'dir') $('#pickDir').click();
+  if (k === 'files') $('#pickFiles').click();
+  if (k === 'demo') loadDemo();
+};
+
+/* ---------- Ảnh thu nhỏ ---------- */
+const thumbs = new Map();
+const queue = []; let active = 0;
+const LIMIT = IS_IOS ? 1 : Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) >> 1));
+function enqueue(fn) {
+  return new Promise(res => { queue.push(async () => { try { res(await fn()); } catch { res(''); } }); pump(); });
+}
+function pump() { while (active < LIMIT && queue.length) { const job = queue.shift(); active++; job().finally(() => { active--; pump(); }); } }
+
+async function exifThumb(file) {
+  try {
+    const v = new DataView(await file.slice(0, 131072).arrayBuffer());
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    let p = 2;
+    while (p + 10 < v.byteLength) {
+      const m = v.getUint16(p), len = v.getUint16(p + 2);
+      if (m === 0xFFE1 && v.getUint32(p + 4) === 0x45786966) {
+        const t = p + 10, le = v.getUint16(t) === 0x4949;
+        const u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
+        const ifd0 = u32(4), ifd1 = u32(ifd0 + 2 + u16(ifd0) * 12);
+        if (!ifd1) return null;
+        let off = 0, size = 0;
+        for (let i = 0, n = u16(ifd1); i < n; i++) { const e = ifd1 + 2 + i * 12, tag = u16(e); if (tag === 0x0201) off = u32(e + 8); if (tag === 0x0202) size = u32(e + 8); }
+        return off && size ? file.slice(t + off, t + off + size, 'image/jpeg') : null;
+      }
+      if ((m & 0xFF00) !== 0xFF00) break;
+      p += 2 + len;
+    }
+  } catch {}
+  return null;
+}
+async function rafPreview(file) {
+  try {
+    const h = new DataView(await file.slice(0, 92).arrayBuffer());
+    if (new TextDecoder().decode(new Uint8Array(h.buffer, 0, 15)) !== 'FUJIFILMCCD-RAW') return null;
+    const off = h.getUint32(84), len = h.getUint32(88);
+    return file.slice(off, off + len, 'image/jpeg');
+  } catch { return null; }
+}
+/* Ảnh JPEG xem trước nằm trong RAW dạng TIFF (CR2, NEF, ARW, RW2, DNG, PEF, SRW…): chọn ảnh lớn nhất. */
+async function tiffPreview(file) {
+  try {
+    const v = new DataView(await file.slice(0, 524288).arrayBuffer());
+    const bo = v.getUint16(0); if (bo !== 0x4949 && bo !== 0x4D4D) return null;
+    const le = bo === 0x4949, best = { off: 0, len: 0 }, seen = new Set();
+    const cand = (o, l) => { if (l > best.len && o > 0 && o + l <= file.size) { best.off = o; best.len = l; } };
+    const ifd = (off, depth) => {
+      if (!off || off + 2 > v.byteLength || seen.has(off) || depth > 4) return; seen.add(off);
+      const n = v.getUint16(off, le); let jo = 0, jl = 0, so = 0, sl = 0, comp = 0;
+      for (let i = 0; i < n; i++) {
+        const e = off + 2 + i * 12; if (e + 12 > v.byteLength) break;
+        const tag = v.getUint16(e, le), type = v.getUint16(e + 2, le), cnt = v.getUint32(e + 4, le);
+        const val = type === 3 && cnt === 1 ? v.getUint16(e + 8, le) : v.getUint32(e + 8, le);
+        if (tag === 0x0201) jo = val; else if (tag === 0x0202) jl = val;
+        else if (tag === 0x0103) comp = val; else if (tag === 0x0111 && cnt === 1) so = val; else if (tag === 0x0117 && cnt === 1) sl = val;
+        else if (tag === 0x002E && cnt > 1024) cand(val, cnt);
+        else if (tag === 0x014A) {
+          if (cnt === 1) ifd(val, depth + 1);
+          else for (let k = 0; k < cnt && val + k * 4 + 4 <= v.byteLength; k++) ifd(v.getUint32(val + k * 4, le), depth + 1);
+        }
+      }
+      if (jo && jl) cand(jo, jl);
+      if ((comp === 6 || comp === 7) && so && sl) cand(so, sl);
+      const next = off + 2 + n * 12; if (next + 4 <= v.byteLength) ifd(v.getUint32(next, le), depth);
+    };
+    ifd(v.getUint32(4, le), 0);
+    if (!best.len) return null;
+    const head = new DataView(await file.slice(best.off, best.off + 2).arrayBuffer());
+    return head.getUint16(0) === 0xFFD8 ? file.slice(best.off, best.off + best.len, 'image/jpeg') : null;
+  } catch { return null; }
+}
+const rawPreview = file => /\.raf$/i.test(file.name || '') ? rafPreview(file) : tiffPreview(file);
+async function resize(blob, w) {
+  const bmp = await createImageBitmap(blob, { resizeWidth: w, resizeQuality: 'medium' });
+  const cw = Math.min(w, bmp.width), ch = Math.round(bmp.height * cw / bmp.width);
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  c.getContext('2d').drawImage(bmp, 0, 0, cw, ch); bmp.close?.();
+  return new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+}
+async function sourceImage(trip, s) {
+  if (s.jpeg) { const f = await trip.source.getFile('JPEG/' + s.jpeg); if (f) return f; }
+  if (s.heif && IS_IOS) { const f = await trip.source.getFile('HEIF/' + s.heif); if (f) return f; }
+  if (s.raw) { const f = await trip.source.getFile('RAW/' + s.raw); if (f) return rawPreview(f); }
+  return null;
+}
+async function makeThumb(trip, s) {
+  const pre = await trip.source.getFile('.thumbs/' + s.key + '.jpg');
+  if (pre) return pre;
+  if (s.kind === 'video') return null;
+  const ck = trip.id + '|' + s.key + '|' + s.bytes;
+  const cached = await idb.get('thumbs', ck); if (cached) return cached;
+  const src = await sourceImage(trip, s); if (!src) return null;
+  let out = null;
+  if (IS_IOS || FORCE_EXIF) out = await exifThumb(src);
+  if (!out) { try { out = await resize(src, 360); } catch { out = await exifThumb(src); } }
+  if (out) idb.set('thumbs', ck, out);
+  return out;
+}
+function thumbUrl(trip, s) {
+  const id = trip.id + '|' + s.key;
+  if (!thumbs.has(id)) thumbs.set(id, enqueue(async () => { const b = await makeThumb(trip, s); return b ? URL.createObjectURL(b) : ''; }));
+  return thumbs.get(id);
+}
+const io = new IntersectionObserver(entries => {
+  for (const en of entries) {
+    if (!en.isIntersecting) continue;
+    const img = en.target; io.unobserve(img);
+    const trip = S.lib.trips.find(t => t.id === img.dataset.t);
+    const s = trip?.shots.find(x => x.key === img.dataset.k);
+    if (s) thumbUrl(trip, s).then(u => { if (u) { img.src = u; img.onload = () => img.classList.add('on'); } });
+  }
+}, { rootMargin: '400px' });
+function lazyImgs(root) { for (const img of root.querySelectorAll('img[data-k]')) io.observe(img); }
+
+/* ---------- Phân tích dữ liệu ---------- */
+function derive(trip) {
+  const photos = trip.shots.filter(s => s.kind === 'photo');
+  const sharp = photos.map(s => s.sharpness).filter(v => v > 0).sort((a, b) => a - b);
+  const median = sharp.length ? sharp[sharp.length >> 1] : 0;
+  const blurry = new Set(median > 0 ? photos.filter(s => s.sharpness != null && s.sharpness < S.ratio * median).map(s => s.key) : []);
+  const gsize = new Map(); for (const s of photos) if (s.group) gsize.set(s.group, (gsize.get(s.group) || 0) + 1);
+  const match = (s, f) => f === 'all' || (f === 'unrated' && s.rating === 0) || (f === 'keep' && s.rating === 1) || (f === 'rej' && s.rating === -1)
+    || (f === 'blur' && blurry.has(s.key)) || (f === 'eyes' && s.eyesClosed) || (f === 'video' && s.kind === 'video')
+    || (f === 'best' && s.kind === 'photo' && !blurry.has(s.key) && (!s.group || s.best));
+  return { blurry, gsize, match };
+}
+
+/* ---------- Lưu lựa chọn ---------- */
+const saveT = new Map();
+function scheduleSave(trip) {
+  if (!trip.source.writable) {
+    const ov = {}; for (const s of trip.shots) if (s.rating) ov[s.key] = s.rating;
+    store.set('pt:r:' + trip.id, ov); return;
+  }
+  clearTimeout(saveT.get(trip.id));
+  saveT.set(trip.id, setTimeout(async () => {
+    try {
+      const f = await trip.source.getFile('trip.json');
+      const j = f ? JSON.parse(await f.text()) : trip.json;
+      const r = new Map(trip.shots.map(s => [s.key, s.rating]));
+      for (const o of j.shots || []) if (r.has(String(o.key))) o.rating = r.get(String(o.key));
+      await trip.source.writeText('trip.json', JSON.stringify(j, null, 1));
+      trip.json = j;
+    } catch (e) { toast('Không lưu được trip.json: ' + e.message, 6000); }
+  }, 800));
+}
+function updatedJson(trip) {
+  const j = structuredClone(trip.json); const r = new Map(trip.shots.map(s => [s.key, s.rating]));
+  for (const o of j.shots || []) if (r.has(String(o.key))) o.rating = r.get(String(o.key));
+  return JSON.stringify(j, null, 1);
+}
+function setRating(trip, s, v) {
+  s.rating = v; scheduleSave(trip);
+  for (const el of document.querySelectorAll(`.tile[data-k="${CSS.escape(s.key)}"]`)) {
+    el.className = 'tile r' + v;
+    el.querySelector('.ok')?.classList.toggle('on', v === 1);
+    el.querySelector('.no')?.classList.toggle('on', v === -1);
+  }
+  if (S.view === 'trip') updateChips();
+}
+
+/* ---------- Điều hướng ---------- */
+function go(view, trip) { location.hash = view === 'trip' ? 'trip-' + S.lib.trips.indexOf(trip) : view; }
+window.addEventListener('hashchange', route);
+$('#nav').onclick = e => { const g = e.target.closest('[data-go]')?.dataset.go; if (g) go(g); };
+function route() {
+  if (!S.lib) return;
+  const h = location.hash.slice(1);
+  const m = /^trip-(\d+)$/.exec(h);
+  if (m && S.lib.trips[+m[1]]) { S.view = 'trip'; S.trip = S.lib.trips[+m[1]]; S.filter = 'all'; renderTrip(); }
+  else if (h === 'stats') { S.view = 'stats'; renderStats(); }
+  else { S.view = 'trips'; renderTrips(); }
+  for (const b of document.querySelectorAll('#nav button')) b.toggleAttribute('aria-current', b.dataset.go === S.view || (S.view === 'trip' && b.dataset.go === 'trips'));
+  document.querySelectorAll('#nav button[aria-current]').forEach(b => b.setAttribute('aria-current', 'page'));
+  window.scrollTo(0, 0);
+}
+
+/* ---------- Danh sách chuyến đi ---------- */
+function renderTrips() {
+  const v = $('#view');
+  const trips = S.lib.trips;
+  const card = (t, i) => {
+    const photos = t.shots.filter(s => s.kind === 'photo');
+    const kept = photos.filter(s => s.rating === 1), rej = photos.filter(s => s.rating === -1);
+    const cover = [...kept, ...photos.filter(s => s.best), ...photos].filter((s, j, a) => a.indexOf(s) === j).slice(0, 3);
+    const bytes = t.shots.reduce((n, s) => n + s.bytes, 0);
+    return `<button class="card" data-i="${i}">
+      <div class="cov">${cover.map(s => `<img alt="" data-t="${esc(t.id)}" data-k="${esc(s.key)}">`).join('')}</div>
+      <div class="meta"><h2>${esc(t.name)}</h2><div class="muted">${esc(fmtRange(t.startAt, t.endAt))}</div>
+      <div class="nums"><span>${photos.length} ảnh</span>${t.shots.length > photos.length ? `<span>${t.shots.length - photos.length} video</span>` : ''}<span class="k">${kept.length} giữ</span><span class="x">${rej.length} loại</span><span class="muted">${fmtBytes(bytes)}</span></div></div></button>`;
+  };
+  v.innerHTML = `<div class="bar"><h1>${trips.length} chuyến đi</h1></div>
+    <div class="cards">${trips.map(card).join('')}</div>
+    ${S.lib.mode === 'ro' ? '<p class="note">Chế độ chỉ đọc: lựa chọn Giữ / Loại được nhớ trên trình duyệt này. Trong từng chuyến đi có nút tải trip.json để chép đè lên thư mục gốc.</p>' : ''}`;
+  v.querySelector('.cards').onclick = e => { const c = e.target.closest('.card'); if (c) go('trip', trips[+c.dataset.i]); };
+  for (const img of v.querySelectorAll('.cov img')) img.onload = () => img.classList.add('on');
+  lazyImgs(v);
+}
+
+/* ---------- Một chuyến đi ---------- */
+let D = null, visible = [];
+function renderTrip() {
+  const t = S.trip; D = derive(t);
+  const v = $('#view');
+  const canShare = !FRAMED && !!navigator.canShare && (() => { try { return navigator.canShare({ files: [new File([''], 'a.jpg', { type: 'image/jpeg' })] }); } catch { return false; } })();
+  v.innerHTML = `<div class="bar"><button data-go="trips" aria-label="Quay lại">‹ Chuyến đi</button><h1>${esc(t.name)}</h1>
+      <span class="muted">${esc(fmtRange(t.startAt, t.endAt))}</span></div>
+    <div class="chips" id="chips"></div>
+    <div class="tools">
+      <label>Ngưỡng mờ <input type="range" id="ratio" min="0.1" max="0.8" step="0.05" value="${S.ratio}"> <span id="ratioV">${Math.round(S.ratio * 100)}%</span></label>
+      <button id="suggest">Tự đề xuất</button>
+      ${t.source.writable ? '<button id="toChon">Chép ảnh Giữ → CHON</button>' : ''}
+      ${HAS_FSA ? '<button id="exportDir">Xuất ảnh Giữ ra thư mục…</button>' : ''}
+      ${canShare ? '<button id="share">Lưu ảnh Giữ vào máy</button>' : ''}
+      ${!t.source.writable && !FRAMED && t.source !== DEMO_SRC ? '<button id="dlJson">Tải trip.json</button>' : ''}
+      <button data-go="stats">Thống kê</button>
+    </div>
+    <div class="grid" id="grid"></div>`;
+  v.querySelector('.bar [data-go]').onclick = () => go('trips');
+  v.querySelector('.tools [data-go]').onclick = () => go('stats');
+  $('#ratio').oninput = e => { S.ratio = +e.target.value; store.set('pt:ratio', S.ratio); $('#ratioV').textContent = Math.round(S.ratio * 100) + '%'; D = derive(t); drawGrid(); };
+  $('#suggest').onclick = suggest;
+  $('#toChon') && ($('#toChon').onclick = () => exportKept(t, null));
+  $('#exportDir') && ($('#exportDir').onclick = async () => { try { exportKept(t, await window.showDirectoryPicker({ id: 'export', mode: 'readwrite' })); } catch {} });
+  $('#share') && ($('#share').onclick = () => shareKept(t));
+  $('#dlJson') && ($('#dlJson').onclick = () => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([updatedJson(t)], { type: 'application/json' }));
+    a.download = 'trip.json'; a.click(); toast('Chép file này đè lên trip.json trong thư mục chuyến đi để lưu lựa chọn.', 6000);
+  });
+  $('#chips').onclick = e => { const f = e.target.closest('[data-f]')?.dataset.f; if (f) { S.filter = f; drawGrid(); } };
+  $('#grid').onclick = onGridClick;
+  drawGrid();
+}
+function updateChips() {
+  const t = S.trip;
+  $('#chips').innerHTML = FILTERS.map(([k, label]) => `<button data-f="${k}" aria-pressed="${S.filter === k}">${label} (${t.shots.filter(s => D.match(s, k)).length})</button>`).join('');
+}
+function drawGrid() {
+  const t = S.trip; updateChips();
+  visible = t.shots.filter(s => D.match(s, S.filter));
+  const g = $('#grid');
+  if (!visible.length) { g.innerHTML = '<div class="empty" style="grid-column:1/-1">Không có ảnh nào trong bộ lọc này.</div>'; return; }
+  g.innerHTML = visible.map((s, i) => {
+    const tags = [];
+    if (s.kind === 'video') tags.push(`<span class="tag">Video ${fmtDur(s.durationMs)}</span>`);
+    if (D.blurry.has(s.key)) tags.push('<span class="tag blur">Mờ</span>');
+    if (s.eyesClosed) tags.push('<span class="tag eye">Nhắm mắt</span>');
+    const n = s.group ? D.gsize.get(s.group) : 0;
+    if (n > 1) tags.push(`<span class="tag ${s.best ? 'best' : ''}">${s.best ? '★ ' : ''}Nhóm ${n}</span>`);
+    return `<div class="tile r${s.rating}" data-i="${i}" data-k="${esc(s.key)}"><img alt="${esc(s.base)}" data-t="${esc(t.id)}" data-k="${esc(s.key)}">
+      <div class="tags">${tags.join('')}</div><span class="nm">${esc(s.base)}</span>
+      <div class="rb"><button class="no ${s.rating === -1 ? 'on' : ''}" data-r="-1" aria-label="Loại">✕</button><button class="ok ${s.rating === 1 ? 'on' : ''}" data-r="1" aria-label="Giữ">✓</button></div></div>`;
+  }).join('');
+  for (const img of g.querySelectorAll('img')) img.onload = () => img.classList.add('on');
+  lazyImgs(g);
+}
+function onGridClick(e) {
+  const tile = e.target.closest('.tile'); if (!tile) return;
+  const s = visible[+tile.dataset.i];
+  const rb = e.target.closest('[data-r]');
+  if (rb) { const r = +rb.dataset.r; setRating(S.trip, s, s.rating === r ? 0 : r); return; }
+  openViewer(visible.map(x => x.key), +tile.dataset.i);
+}
+function suggest() {
+  const t = S.trip; let k = 0, r = 0;
+  for (const s of t.shots) {
+    if (s.kind !== 'photo' || s.rating !== 0 || !s.analyzed) continue;
+    const bad = D.blurry.has(s.key) || s.eyesClosed || (s.group && !s.best);
+    s.rating = bad ? -1 : 1; bad ? r++ : k++;
+  }
+  scheduleSave(t); drawGrid();
+  toast(`Đã đề xuất: giữ ${k}, loại ${r}. Hãy xem lại trước khi chép.`);
+}
+async function keptFiles(t) {
+  const out = [];
+  for (const s of t.shots) {
+    if (s.rating !== 1 || s.kind !== 'photo') continue;
+    for (const [folder, name] of [['JPEG', s.jpeg], ['HEIF', s.heif], ['RAW', s.raw]]) {
+      if (!name) continue; const f = await t.source.getFile(folder + '/' + name); if (f) out.push([name, f]);
+    }
+  }
+  return out;
+}
+async function exportKept(t, dir) {
+  const files = await keptFiles(t);
+  if (!files.length) return toast('Chưa có ảnh nào được chọn Giữ.');
+  let n = 0, i = 0;
+  for (const [name, f] of files) {
+    toast(`Đang chép ${++i}/${files.length}…`, 60000);
+    try {
+      if (dir) {
+        let skip = false; try { skip = (await (await dir.getFileHandle(name)).getFile()).size === f.size; } catch {}
+        if (!skip) { const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await f.stream().pipeTo(w); n++; }
+      } else if (await t.source.copyInto('CHON', name, f)) n++;
+    } catch (e) { toast('Lỗi khi chép ' + name + ': ' + e.message, 6000); return; }
+  }
+  toast(`Đã chép ${n} file mới${dir ? '' : ' vào thư mục CHON'} (${files.length - n} file đã có).`, 5000);
+}
+let shareQueue = null;
+async function shareKept(t) {
+  if (!shareQueue) {
+    const list = [];
+    for (const s of t.shots) if (s.rating === 1 && s.kind === 'photo') { const f = await sourceImage(t, s); if (f) list.push(new File([f], (s.jpeg || s.base + '.jpg'), { type: 'image/jpeg' })); }
+    shareQueue = list;
+  }
+  if (!shareQueue.length) { shareQueue = null; return toast('Chưa có ảnh nào được chọn Giữ.'); }
+  const batch = shareQueue.splice(0, 10);
+  try {
+    await navigator.share({ files: batch });
+    const btn = $('#share');
+    if (shareQueue.length) { btn.textContent = `Lưu tiếp (${shareQueue.length} ảnh)`; } else { btn.textContent = 'Lưu ảnh Giữ vào máy'; shareQueue = null; toast('Đã gửi hết ảnh Giữ.'); }
+  } catch { shareQueue.unshift(...batch); }
+}
+
+/* ---------- Trình xem ảnh ---------- */
+const VW = { keys: [], i: 0, cmp: false, urls: [] };
+function openViewer(keys, i) { VW.keys = keys; VW.i = i; $('#viewer').hidden = false; document.body.style.overflow = 'hidden'; showCurrent(); $('#vClose').focus(); }
+function closeViewer() { $('#viewer').hidden = true; document.body.style.overflow = ''; freeUrls(); if (S.view === 'trip') drawGrid(); }
+function freeUrls() { for (const u of VW.urls) URL.revokeObjectURL(u); VW.urls = []; }
+const shotAt = i => S.trip.shots.find(s => s.key === VW.keys[i]);
+async function fillPane(pane, s, label) {
+  pane.innerHTML = '<span class="muted">Đang mở…</span>';
+  const t = S.trip; let el;
+  if (s.kind === 'video') {
+    const f = s.video && await t.source.getFile('VIDEO/' + s.video);
+    if (f) { const u = URL.createObjectURL(f); VW.urls.push(u); el = Object.assign(document.createElement('video'), { src: u, controls: true, playsInline: true }); }
+  } else {
+    const b = await sourceImage(t, s);
+    if (b) { const u = URL.createObjectURL(b); VW.urls.push(u); el = Object.assign(document.createElement('img'), { src: u, alt: s.base }); }
+  }
+  if (!el) { const u = await thumbUrl(t, s); if (u) el = Object.assign(document.createElement('img'), { src: u, alt: s.base }); }
+  pane.innerHTML = '';
+  if (el) pane.append(el); else pane.innerHTML = '<span class="muted">Không mở được file</span>';
+  if (label) { const l = document.createElement('span'); l.className = 'lbl'; l.textContent = label; pane.append(l); }
+}
+function describe(s) {
+  const p = [];
+  if (s.focal) p.push(Math.round(s.focal) + 'mm'); if (s.fNumber) p.push(fmtF(s.fNumber)); if (s.exposure) p.push(fmtExp(s.exposure));
+  if (s.iso) p.push('ISO ' + s.iso); if (s.takenAt) p.push(fmtTime(s.takenAt)); if (s.lens) p.push(s.lens);
+  if (D.blurry.has(s.key)) p.push('có thể bị mờ'); if (s.eyesClosed) p.push('có người nhắm mắt');
+  if (s.group) p.push(s.best ? '★ tấm tốt nhất trong nhóm' : 'trong nhóm chụp liên tục');
+  return p.join(' · ');
+}
+function showCurrent() {
+  freeUrls();
+  const s = shotAt(VW.i); if (!s) return closeViewer();
+  $('#vTitle').textContent = `${VW.i + 1}/${VW.keys.length} · ${s.base}`;
+  $('#vInfo').textContent = describe(s);
+  $('#vKeep').classList.toggle('on', s.rating === 1); $('#vRej').classList.toggle('on', s.rating === -1);
+  $('#vPrev').disabled = VW.i === 0; $('#vNext').disabled = VW.i >= VW.keys.length - 1;
+  const nb = shotAt(VW.i + 1);
+  $('#paneB').hidden = !(VW.cmp && nb);
+  $('#vCmp').setAttribute('aria-pressed', VW.cmp);
+  fillPane($('#paneA'), s, VW.cmp && nb ? s.base : '');
+  if (VW.cmp && nb) fillPane($('#paneB'), nb, nb.base);
+  const pre = shotAt(VW.i + 1); if (pre && !VW.cmp) thumbUrl(S.trip, pre);
+}
+function step(d) { const n = VW.i + d; if (n >= 0 && n < VW.keys.length) { VW.i = n; showCurrent(); } }
+function rateCurrent(v) { const s = shotAt(VW.i); if (!s) return; setRating(S.trip, s, s.rating === v && v !== 0 ? 0 : v); showCurrent(); }
+$('#vPrev').onclick = () => step(-1); $('#vNext').onclick = () => step(1);
+$('#vClose').onclick = closeViewer;
+$('#vKeep').onclick = () => rateCurrent(1); $('#vRej').onclick = () => rateCurrent(-1); $('#vClear').onclick = () => rateCurrent(0);
+$('#vCmp').onclick = () => { VW.cmp = !VW.cmp; showCurrent(); };
+document.addEventListener('keydown', e => {
+  if ($('#viewer').hidden) return;
+  const k = e.key.toLowerCase();
+  if (k === 'arrowright') step(1); else if (k === 'arrowleft') step(-1); else if (k === 'escape') closeViewer();
+  else if (k === 'k' || k === '1') rateCurrent(1); else if (k === 'x' || k === '2') rateCurrent(-1);
+  else if (k === 'u' || k === '0') rateCurrent(0); else if (k === 'c') $('#vCmp').click(); else return;
+  e.preventDefault();
+});
+let tx = null;
+$('#stage').addEventListener('touchstart', e => { tx = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+$('#stage').addEventListener('touchend', e => { if (tx == null) return; const dx = e.changedTouches[0].clientX - tx; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); tx = null; });
+
+/* ---------- Thống kê ---------- */
+function bars(title, rows, fixedMax) {
+  if (!rows.length) return `<div class="box"><h2>${title}</h2><p class="muted">Chưa có dữ liệu</p></div>`;
+  const max = fixedMax || Math.max(...rows.map(r => r[1]), 1);
+  return `<div class="box"><h2>${title}</h2>${rows.map(([l, n]) => `<div class="row"><span class="lb" title="${esc(l)}">${esc(l)}</span><span class="tr"><i style="width:${(n / max * 100).toFixed(1)}%"></i></span><span class="n">${n}</span></div>`).join('')}</div>`;
+}
+function countBy(arr, fn) { const m = new Map(); for (const x of arr) { const k = fn(x); if (k != null) m.set(k, (m.get(k) || 0) + 1); } return m; }
+function renderStats() {
+  const trips = S.lib.trips; const all = trips.flatMap(t => t.shots.map(s => ({ ...s, trip: t })));
+  const photos = all.filter(s => s.kind === 'photo');
+  const kept = photos.filter(s => s.rating === 1).length, rej = photos.filter(s => s.rating === -1).length;
+  const sortNum = m => [...m].sort((a, b) => a[0] - b[0]);
+  const focal = sortNum(countBy(photos, s => s.focal ? Math.round(s.focal) : null)).map(([k, n]) => [k + 'mm', n]);
+  const ap = sortNum(countBy(photos, s => s.fNumber ? Math.round(s.fNumber * 10) : null)).map(([k, n]) => [fmtF(k / 10), n]);
+  const isoB = [[200, '≤ 200'], [400, '400'], [800, '800'], [1600, '1600'], [3200, '3200'], [6400, '6400'], [Infinity, '> 6400']];
+  const iso = sortNum(countBy(photos, s => s.iso ? isoB.findIndex(b => s.iso <= b[0]) : null)).map(([k, n]) => [isoB[k][1], n]);
+  const shB = [[1 / 1000, '≥ 1/1000'], [1 / 250, '1/250–1/1000'], [1 / 60, '1/60–1/250'], [1 / 15, '1/15–1/60'], [Infinity, '< 1/15 (chậm)']];
+  const sh = sortNum(countBy(photos, s => s.exposure ? shB.findIndex(b => s.exposure <= b[0]) : null)).map(([k, n]) => [shB[k][1], n]);
+  const hours = sortNum(countBy(photos, s => s.takenAt ? new Date(s.takenAt).getHours() : null)).map(([k, n]) => [String(k).padStart(2, '0') + ':00', n]);
+  const lens = [...countBy(photos, s => s.lens || null)].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const month = [...countBy(photos, s => { if (!s.takenAt) return null; const d = new Date(s.takenAt); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); })].sort().map(([k, n]) => [k.slice(5) + '/' + k.slice(0, 4), n]);
+  const rate = trips.map(t => { const p = t.shots.filter(s => s.kind === 'photo'); const k = p.filter(s => s.rating === 1).length, r = p.filter(s => s.rating === -1).length; return [t.name, k + r ? Math.round(k * 100 / (k + r)) : 0]; }).filter(r => r[1] > 0);
+  const bytes = all.reduce((n, s) => n + s.bytes, 0);
+  $('#view').innerHTML = `<div class="bar"><h1>Thống kê ${trips.length} chuyến đi</h1></div>
+    <div class="dash">
+      <div class="sum">
+        <div><b>${photos.length}</b><span>ảnh</span></div><div><b>${all.length - photos.length}</b><span>video</span></div>
+        <div><b class="k">${kept}</b><span>giữ</span></div><div><b class="x">${rej}</b><span>loại</span></div>
+        <div><b>${kept + rej ? Math.round(kept * 100 / (kept + rej)) : 0}%</b><span>tỷ lệ giữ</span></div><div><b>${fmtBytes(bytes)}</b><span>dung lượng</span></div>
+      </div>
+      ${bars('Tiêu cự hay dùng', focal)}${bars('Khẩu độ', ap)}${bars('ISO', iso)}${bars('Tốc độ màn trập', sh)}
+      ${bars('Giờ chụp trong ngày', hours)}${bars('Số ảnh theo tháng', month)}${bars('Tỷ lệ giữ theo chuyến (%)', rate, 100)}${bars('Ống kính', lens)}
+    </div>`;
+}
+
+/* ---------- Dữ liệu mẫu ---------- */
+const DEMO_SRC = { writable: false, files: new Map(), async getFile(rel) { return this.files.get(rel) || null; } };
+async function loadDemo() {
+  toast('Đang tạo ảnh mẫu…', 20000);
+  const palettes = [['#f6b26b', '#e06666', '#3d2c5e'], ['#9fc5e8', '#6fa8dc', '#274e13'], ['#ffd966', '#f1c232', '#38761d'], ['#d5a6bd', '#a64d79', '#1c1c3c'], ['#b6d7a8', '#93c47d', '#0b5394']];
+  const shots = []; const base0 = Date.parse('2026-12-25T06:10:00');
+  const draw = (pal, seed, blur) => new Promise(res => {
+    const c = document.createElement('canvas'); c.width = 900; c.height = 600; const x = c.getContext('2d');
+    if (blur) x.filter = 'blur(7px)';
+    const g = x.createLinearGradient(0, 0, 0, 600); g.addColorStop(0, pal[0]); g.addColorStop(1, pal[1]); x.fillStyle = g; x.fillRect(-20, -20, 940, 640);
+    x.fillStyle = '#fff8'; x.beginPath(); x.arc(200 + seed * 37 % 500, 170, 60, 0, 7); x.fill();
+    x.fillStyle = pal[2];
+    for (let k = 0; k < 3; k++) { x.beginPath(); x.moveTo(-20, 600); x.lineTo(150 + k * 260 + seed * 13 % 90, 260 + k * 40); x.lineTo(450 + k * 260, 600); x.fill(); }
+    x.fillStyle = '#0004'; for (let k = 0; k < 40; k++) x.fillRect((k * 97 + seed * 31) % 900, 520 + (k * 13) % 70, 4, 30);
+    c.toBlob(res, 'image/jpeg', 0.85);
+  });
+  const lens = ['XF16-50mmF2.8-4.8 R LM WR'];
+  for (let i = 0; i < 18; i++) {
+    const burst = i >= 5 && i <= 7, blur = i === 3 || i === 11 || i === 6;
+    const key = 'DSCF' + String(1201 + i).padStart(4, '0');
+    const b = await draw(palettes[(burst ? 1 : i) % 5], burst ? 5 : i, blur);
+    DEMO_SRC.files.set('JPEG/' + key + '.JPG', b);
+    shots.push({ key, base: key, kind: 'photo', jpeg: key + '.JPG', takenAt: base0 + (burst ? 5 * 3600e3 + (i - 5) * 400 : i * 2400e3), bytes: 14e6 + i * 3e5,
+      focal: [16, 23, 35, 50][i % 4], fNumber: [2.8, 4, 5.6, 8][i % 4], exposure: [1 / 250, 1 / 125, 1 / 500, 1 / 60][i % 4], iso: [125, 400, 800, 3200][i % 4], lens: lens[0],
+      rating: i < 3 ? 1 : i === 4 ? -1 : 0,
+      analysis: { sharpness: blur ? 40 : 300 + i * 10, eyesClosed: i === 9, faces: i % 3 === 0 ? 1 : 0, ...(burst ? { group: 'DSCF1206', best: i === 7 } : {}) } });
+  }
+  const json = { app: 'PhotoTrip', version: 1, trip: { name: 'Đà Lạt (mẫu)', startAt: base0, endAt: base0 + 17 * 2400e3 }, shots };
+  $('#toast').hidden = true;
+  setLibrary('Dữ liệu mẫu', [makeTrip('demo', json, DEMO_SRC)], 'demo');
+}
+
+/* ---------- Khởi động ---------- */
+(function sheet() {
+  const cols = ['#e8b26b', '#7fa7c9', '#c9a3b8', '#9cc48a', '#d97f62', '#efd27a', '#6f8fb0', '#b5c99a', '#e3a08a', '#8fb7a5', '#c7b27f', '#a790c2'];
+  $('#sheet').innerHTML = cols.map((c, i) => `<i class="${[1, 4, 9].includes(i) ? 'k' : i === 6 ? 'x' : ''}" style="background:linear-gradient(160deg,${c},${cols[(i + 5) % cols.length]} 70%,#22302b)"></i>`).join('');
+})();
+renderOpenActions();
+if (new URLSearchParams(location.search).has('debug')) window.__pt = { S, queue, get active() { return active; }, makeThumb, sourceImage, exifThumb, thumbUrl, rawPreview };
+if ('serviceWorker' in navigator && !FRAMED && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>

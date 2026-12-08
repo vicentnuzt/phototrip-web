@@ -1,0 +1,16 @@
+{
+  "name": "PhotoTrip Web",
+  "short_name": "PhotoTrip",
+  "description": "Duyệt, lọc và thống kê ảnh theo chuyến đi từ thư viện PhotoTrip.",
+  "lang": "vi",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111312",
+  "theme_color": "#1f3a34",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
