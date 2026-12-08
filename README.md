@@ -12,6 +12,13 @@ Bản web đi kèm app PhotoTrip trên Samsung Tab. Mở bằng trình duyệt t
 - Chạy offline sau lần mở đầu (PWA), cài lên màn hình chính như app
 - Nút **Xem thử với dữ liệu mẫu** để thử khi chưa có thư viện
 
+## Lọc ảnh bất kỳ (không cần app tablet)
+
+- **iPhone, iPad:** bấm **Chọn ảnh** để lấy ảnh từ app Ảnh, hoặc cắm máy ảnh (chế độ đọc thẻ) / đầu đọc thẻ vào cổng USB-C rồi bấm **Chọn thư mục ảnh** và chọn thư mục `DCIM` (cần iOS 18.4 trở lên).
+- **PC (Chrome, Edge):** bấm **Mở thư mục ảnh**, chọn thẻ nhớ hoặc thư mục `DCIM`.
+- Web tự đọc EXIF (ngày chụp, tiêu cự, khẩu, ISO…), ghép JPEG với RAW cùng tên, chia theo ngày, phân tích **ảnh mờ** và **ảnh chụp liên tục** ngay trên máy. Lựa chọn Giữ / Loại và kết quả phân tích được nhớ khi chọn lại đúng các ảnh đó.
+- Phát hiện mắt nhắm chỉ có trên app tablet.
+
 ## Khác nhau theo thiết bị
 
 | Thiết bị | Cách mở | Lưu lựa chọn Giữ / Loại |

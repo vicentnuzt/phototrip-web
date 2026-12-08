@@ -1,5 +1,5 @@
 // Bộ nhớ đệm để web app mở được khi không có mạng (đi du lịch).
-const CACHE = 'phototrip-web-v1';
+const CACHE = 'phototrip-web-v2';
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
