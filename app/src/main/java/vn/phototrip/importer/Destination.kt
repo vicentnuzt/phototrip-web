@@ -72,7 +72,6 @@ class GalleryDest(private val cr: ContentResolver) : Destination {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
-            if (f.time > 0) put(MediaStore.MediaColumns.DATE_TAKEN, f.time)
         }
         val collection = when {
             mime == null -> null
