@@ -398,7 +398,7 @@ function renderSession() {
   }
   const total = files.reduce((a, f) => a + f.size, 0);
   const selCount = S.selected.size;
-  const canShare = IS_IOS && !!navigator.canShare;
+  const canShare = IS_IOS;
   g.innerHTML = fromBar + `
     <div class="toolbar">
       <span class="muted small">${files.length} file · ${fmtBytes(total)}${S.tab === 'in' ? ` · đã tải về máy này ${inGot}/${files.length}` : ''}</span>
@@ -496,7 +496,7 @@ function triggerDownload(f) {
 
 async function saveFiles(list) {
   if (!list.length) return;
-  if (IS_IOS && navigator.canShare) return shareFiles(list);
+  if (IS_IOS) return iosSave(list);
   if (window.showDirectoryPicker && list.length > 1) {
     let dir;
     try { dir = await showDirectoryPicker({ mode: 'readwrite', id: 'pts' }); } catch { return; }
@@ -562,7 +562,71 @@ async function saveToFolder(dir, list) {
   S.selected.clear(); renderSession();
 }
 
-/* iPhone/iPad: tải từng đợt rồi mở bảng Chia sẻ để "Lưu hình ảnh" vào app Ảnh (giữ nguyên file gốc). */
+/*
+ * iPhone/iPad: trang web không tự lưu vào app Ảnh được, nên dùng một Phím tắt tên "PhotoTrip"
+ * (người dùng tạo 1 lần). Trang tạo một link chứa danh sách file, Phím tắt tải từng file gốc
+ * và lưu vào app Ảnh — chỉ cần bấm 1 lần, không giới hạn số file.
+ */
+const SHORTCUT = 'PhotoTrip';
+const shortcutReady = {
+  get() { try { return localStorage.getItem('pts:sc') === '1'; } catch { return false; } },
+  set(v) { try { v ? localStorage.setItem('pts:sc', '1') : localStorage.removeItem('pts:sc'); } catch {} },
+};
+function shortcutGuide() {
+  return `<ol class="guide">
+    <li>Mở app <b>Phím tắt</b> (Shortcuts), bấm <b>+</b> để tạo phím tắt mới. Đặt tên đúng là <b>${SHORTCUT}</b>.</li>
+    <li>Thêm tác vụ <b>Lấy nội dung của URL</b> (Get Contents of URL). Bấm vào chữ <i>URL</i>, chọn <b>Đầu vào phím tắt</b> (Shortcut Input).</li>
+    <li>Thêm <b>Tách văn bản</b> (Split Text), tách theo <b>Dòng mới</b> (New Lines).</li>
+    <li>Thêm <b>Lặp lại với từng mục</b> (Repeat with Each). 3 tác vụ tiếp theo phải nằm <b>bên trong</b> vòng lặp.</li>
+    <li>Trong vòng lặp, thêm <b>Lấy nội dung của URL</b>, bấm chữ <i>URL</i>, chọn <b>Mục lặp lại</b> (Repeat Item).</li>
+    <li>Tiếp theo thêm <b>Lưu vào album ảnh</b> (Save to Photo Album), album <b>Gần đây</b> (Recents).</li>
+    <li>Cuối vòng lặp thêm <b>Không có gì</b> (Nothing), để máy không giữ các ảnh đã lưu trong bộ nhớ.</li>
+    <li>Bấm <b>Xong</b>. Lần chạy đầu, iPhone hỏi quyền kết nối tới trang này và quyền thêm ảnh: chọn <b>Luôn cho phép</b>.</li>
+  </ol>
+  <p class="muted small">Tên tác vụ trên máy bạn có thể hơi khác, gõ tên tiếng Anh vào ô tìm kiếm cũng được.
+  Nếu Phím tắt báo không có URL: mở ⓘ của Phím tắt, bật <b>Hiển thị trong bảng chia sẻ</b>, chọn nhận <b>Văn bản</b>.</p>`;
+}
+function iosSave(list) {
+  const canBatch = !!navigator.canShare;
+  const m = modal(`<h2>Lưu ${list.length} file vào app Ảnh</h2><div id="svBody"></div>`);
+  let ticket = null, err = null, guide = !shortcutReady.get();
+  const draw = () => {
+    const box = $('#svBody', m.el);
+    if (!box) return;
+    const batchBtn = canBatch ? '<button class="btn" data-v="batch">Lưu từng đợt</button>' : '';
+    if (guide) {
+      box.innerHTML = `<p>Lưu hết bằng <b>1 lần bấm</b>, không chia đợt, nhờ một Phím tắt tên <b>${SHORTCUT}</b>. Chỉ cần tạo 1 lần:</p>
+        ${shortcutGuide()}
+        <div class="row"><button class="btn primary" data-v="ready">Mình đã tạo xong</button>${batchBtn}</div>`;
+      return;
+    }
+    const skipped = ticket?.skipped?.length
+      ? `<p class="muted small">${ticket.skipped.length} file app Ảnh không nhận (ví dụ ${esc(ticket.skipped[0])}), hãy tải về bằng máy tính.</p>` : '';
+    box.innerHTML = `<p class="muted small">Phím tắt <b>${SHORTCUT}</b> sẽ tải từng file gốc và lưu vào app Ảnh. Cứ để máy chạy, không cần bấm thêm.</p>
+      ${err ? `<p class="err">${esc(err.message)}</p>` : ''}${skipped}
+      <div class="row"><button class="btn primary" data-v="run" ${ticket ? '' : 'disabled'}>${ticket ? `Lưu ${ticket.count} file bằng Phím tắt` : err ? 'Không chuẩn bị được' : 'Đang chuẩn bị…'}</button>${batchBtn}</div>
+      <p class="small"><a href="#" data-v="guide">Cách tạo Phím tắt ${SHORTCUT}</a></p>`;
+  };
+  draw();
+  api(`/s/${S.sid}/ticket`, { method: 'POST', token: S.token, body: { fids: list.map(f => f.id) } })
+    .then(r => { ticket = r; draw(); }, e => { err = e; draw(); });
+  m.el.addEventListener('click', e => {
+    const v = e.target.closest('[data-v]')?.dataset.v;
+    if (!v) return;
+    e.preventDefault();
+    if (v === 'ready') { shortcutReady.set(true); guide = false; draw(); }
+    if (v === 'guide') { guide = true; draw(); }
+    if (v === 'batch') { m.close(); shareFiles(list); }
+    if (v === 'run' && ticket) {
+      ticket.fids.forEach(id => store.markDownloaded(S.sid, id));
+      m.close(); S.selected.clear(); renderSession();
+      // Mở ngay trong lúc bấm (iPhone chỉ cho mở app khác khi người dùng vừa bấm).
+      location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT)}&input=text&text=${encodeURIComponent(ticket.url)}`;
+    }
+  });
+}
+
+/* iPhone/iPad (cách cũ, không cần Phím tắt): tải từng đợt rồi mở bảng Chia sẻ để "Lưu hình ảnh" vào app Ảnh (giữ nguyên file gốc). */
 async function shareFiles(list) {
   const batches = [];
   let cur = [], bytes = 0;

@@ -1,7 +1,7 @@
 /**
- * PhotoTrip Share — trạm trung chuyển ảnh gốc giữa 2 thiết bị.
+ * PhotoTrip Share — trạm trung chuyển ảnh gốc giữa các thiết bị trong nhóm nhỏ.
  *
- * - Phiên tạm thời cho 2 người (người tạo + 1 khách), sống tối đa MAX_DAYS ngày, người tạo đóng sớm được.
+ * - Phiên tạm thời cho 2–4 người, sống tối đa MAX_DAYS ngày, người tạo đóng sớm được.
  * - Tổng dung lượng mọi phiên không vượt LIMIT_BYTES (giữ chỗ trước khi tải lên, cập nhật nguyên tử trong D1).
  * - File gốc lưu trong R2, ảnh thu nhỏ / xem trước do trình duyệt tạo sẵn.
  * - Cron mỗi giờ xoá phiên hết hạn, tải lên dở dang và file mồ côi.
@@ -14,6 +14,7 @@ const STALE_UPLOAD_MS = 6 * 3600 * 1000; // tải lên dở quá 6 giờ thì hu
 const KEEP_ROWS_MS = 30 * 86400 * 1000;  // giữ thông tin phiên đã kết thúc 30 ngày (không còn file)
 const COOKIE_AGE = 8 * 86400;
 const MAX_MEMBERS = 4;                   // tối đa 4 người mỗi phiên
+const TICKET_MS = 12 * 3600 * 1000;      // liên kết cho Phím tắt iPhone dùng được 12 giờ
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -34,6 +35,10 @@ const SCHEMA = [
   `INSERT OR IGNORE INTO counters (k, v) VALUES ('used', 0)`,
   `CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)`,
   `CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER NOT NULL, since INTEGER NOT NULL)`,
+  // Danh sách file cho Phím tắt "PhotoTrip" trên iPhone tải về và lưu thẳng vào app Ảnh.
+  `CREATE TABLE IF NOT EXISTS tickets (
+     token_hash TEXT PRIMARY KEY, session_id TEXT NOT NULL, fids TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
 ];
 
 let ready = null;
@@ -250,6 +255,7 @@ async function cleanup(env) {
     env.DB.prepare(`DELETE FROM members WHERE session_id IN (SELECT id FROM sessions WHERE expires_at < ?)`).bind(now - KEEP_ROWS_MS),
     env.DB.prepare(`DELETE FROM sessions WHERE expires_at < ?`).bind(now - KEEP_ROWS_MS),
     env.DB.prepare(`DELETE FROM fails WHERE since < ?`).bind(now - 86400e3),
+    env.DB.prepare(`DELETE FROM tickets WHERE expires_at < ?`).bind(now),
     // Tính lại dung lượng đã dùng từ bảng files để tự sửa sai lệch (nếu có).
     env.DB.prepare(`UPDATE counters SET v = (SELECT COALESCE(SUM(size + extra), 0) FROM files) WHERE k = 'used'`),
   ]);
@@ -325,6 +331,10 @@ async function api(req, env, ctx, url) {
     return fail(404, 'Không có.');
   }
 
+  // GET /api/t/:token — danh sách link file (mỗi dòng một link) cho Phím tắt "PhotoTrip"
+  // GET /api/t/:token/:fid — file gốc, tên và loại file đúng để app Ảnh nhận
+  if (parts[1] === 't' && parts[2] && method === 'GET') return ticketRoute(env, url, parts);
+
   // /api/s/:sid/...
   if (parts[1] !== 's' || !parts[2]) return fail(404, 'Không có.');
   const sid = parts[2];
@@ -388,6 +398,29 @@ async function api(req, env, ctx, url) {
     await purgeSession(env, sid);
     await env.DB.prepare(`UPDATE sessions SET closed_at = ?, version = version + 1 WHERE id = ?`).bind(Date.now(), sid).run();
     return json({ ok: true, usage: await usage(env) });
+  }
+
+  // POST /api/s/:sid/ticket { fids } — tạo link cho Phím tắt iPhone lưu các file này vào app Ảnh
+  if (rest[0] === 'ticket' && method === 'POST') {
+    const b = await body(req);
+    const want = new Set((Array.isArray(b.fids) ? b.fids : []).slice(0, 3000).map(String));
+    const { results } = await env.DB.prepare(
+      `SELECT id, name, kind FROM files WHERE session_id = ? AND status = 'done' ORDER BY COALESCE(taken_at, done_at), name`,
+    ).bind(sid).all();
+    const ok = [], skipped = [];
+    for (const f of results) {
+      if (!want.has(f.id)) continue;
+      const g = photosGroup(f);
+      if (g < 0) skipped.push(f.name); else ok.push({ g, id: f.id });
+    }
+    // Ảnh trước, rồi video, RAW sau cùng: nếu máy không nhận một file RAW thì ảnh và video đã lưu xong.
+    ok.sort((a, c) => a.g - c.g);
+    if (!ok.length) return fail(400, 'Không có file nào lưu được vào app Ảnh.', { skipped });
+    const token = randomId(24);
+    const now = Date.now();
+    await env.DB.prepare(`INSERT INTO tickets (token_hash, session_id, fids, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
+      .bind(await sha(token), sid, JSON.stringify(ok.map(x => x.id)), now, now + TICKET_MS).run();
+    return json({ url: `${url.origin}/api/t/${token}`, count: ok.length, fids: ok.map(x => x.id), skipped });
   }
 
   // DELETE /api/s/:sid/members/:mid — người tạo cho một người rời phiên, hoặc tự rời phiên (mid = 'me')
@@ -527,6 +560,92 @@ async function api(req, env, ctx, url) {
   }
 
   return fail(404, 'Không có.');
+}
+
+/* ---------------- Phím tắt iPhone: lưu thẳng vào app Ảnh ---------------- */
+
+const extOf = name => (String(name).match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+const PHOTO_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'heif', 'hif', 'tif', 'tiff']);
+const RAW_EXT = new Set(['raf', 'dng', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'rw2', 'orf', 'pef', 'srw', 'x3f', '3fr', 'iiq', 'rwl', 'erf', 'mef', 'mos', 'kdc', 'dcr']);
+const VIDEO_OK = new Set(['mov', 'mp4', 'm4v', '3gp']); // app Ảnh không nhận .MTS, .WEBM, .MKV…
+const MIME = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
+  heic: 'image/heic', heif: 'image/heif', hif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff',
+  raf: 'image/x-fuji-raf', dng: 'image/x-adobe-dng', cr2: 'image/x-canon-cr2', cr3: 'image/x-canon-cr3',
+  nef: 'image/x-nikon-nef', arw: 'image/x-sony-arw', rw2: 'image/x-panasonic-rw2', orf: 'image/x-olympus-orf',
+  pef: 'image/x-pentax-pef', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', '3gp': 'video/3gpp',
+};
+
+/** 0 = ảnh, 1 = video, 2 = RAW, -1 = app Ảnh không nhận. */
+function photosGroup(f) {
+  const e = extOf(f.name);
+  if (f.kind === 'raw') return 2;
+  if (f.kind === 'jpeg' || f.kind === 'heif') return 0;
+  if (f.kind === 'video') return VIDEO_OK.has(e) ? 1 : -1;
+  if (PHOTO_EXT.has(e)) return 0;
+  if (RAW_EXT.has(e)) return 2;
+  if (VIDEO_OK.has(e)) return 1;
+  return -1;
+}
+
+/**
+ * Tên file khi lưu. iPhone đôi khi gửi file RAW / HEIC với đuôi .jpeg; khi đó đọc vài byte đầu
+ * để đặt lại đuôi đúng, nếu không app Ảnh sẽ không nhận.
+ */
+async function saveName(env, f) {
+  const e = extOf(f.name);
+  const wrong = (f.kind === 'raw' && !RAW_EXT.has(e))
+    || (f.kind === 'heif' && !['heic', 'heif', 'hif'].includes(e))
+    || (f.kind === 'jpeg' && !PHOTO_EXT.has(e))
+    || (f.kind === 'video' && !VIDEO_OK.has(e) && !['mts', 'm2ts', 'webm', 'mkv', 'avi'].includes(e));
+  if (!wrong) return f.name;
+  const o = await getObject(env, key(f.session_id, f.id, 'o'), { range: { offset: 0, length: 16 } });
+  if (!o) return f.name;
+  const b = new Uint8Array(await o.arrayBuffer());
+  const str = (a, n) => String.fromCharCode(...b.subarray(a, a + n));
+  let ext = null;
+  if (b[0] === 0xFF && b[1] === 0xD8) ext = 'JPG';
+  else if (str(0, 15) === 'FUJIFILMCCD-RAW') ext = 'RAF';
+  else if (str(0, 2) === 'II' || str(0, 2) === 'MM') ext = 'DNG';
+  else if (str(4, 4) === 'ftyp') {
+    const brand = str(8, 4);
+    ext = brand === 'crx ' ? 'CR3' : /^(heic|heix|hevc|mif1|msf1)$/.test(brand) ? 'HEIC' : brand === 'qt  ' ? 'MOV' : 'MP4';
+  }
+  if (!ext) return f.name;
+  return (f.name.replace(/\.[^.]*$/, '') || 'file') + '.' + ext;
+}
+
+async function ticketRoute(env, url, parts) {
+  const text = (t, status = 200) => new Response(t, {
+    status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+  const token = parts[2];
+  const t = await env.DB.prepare(
+    `SELECT t.session_id, t.fids, t.expires_at, s.closed_at, s.expires_at AS session_expires
+       FROM tickets t JOIN sessions s ON s.id = t.session_id WHERE t.token_hash = ?`,
+  ).bind(await sha(token)).first();
+  const now = Date.now();
+  if (!t || t.expires_at < now) return text('Link lưu ảnh đã hết hạn. Hãy bấm Lưu vào máy lại trên trang PhotoTrip Share.', 410);
+  if (t.closed_at || t.session_expires <= now) return text('Phiên chia sẻ đã kết thúc.', 410);
+  const fids = JSON.parse(t.fids);
+  // Không có dòng trống ở cuối, để Phím tắt không gặp một link rỗng.
+  if (parts.length === 3) return text(fids.map(id => `${url.origin}/api/t/${token}/${id}`).join('\n'));
+  const fid = parts[3];
+  if (parts.length !== 4 || !fids.includes(fid)) return text('Không có file này.', 404);
+  const f = await env.DB.prepare(`SELECT * FROM files WHERE id = ? AND session_id = ? AND status = 'done'`)
+    .bind(fid, t.session_id).first();
+  if (!f) return text('File không còn.', 404);
+  const [obj, name] = await Promise.all([getObject(env, key(f.session_id, f.id, 'o')), saveName(env, f)]);
+  if (!obj) return text('File không còn.', 404);
+  const safe = name.replace(/["\\\r\n]/g, '_');
+  const h = new Headers({
+    'content-type': MIME[extOf(name)] || f.type || 'application/octet-stream',
+    'content-length': String(obj.size),
+    'content-disposition': `attachment; filename="${safe.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(safe)}`,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  return new Response(obj.body, { headers: h });
 }
 
 /** Gửi file từ R2 (hỗ trợ tải từng đoạn để xem video). */

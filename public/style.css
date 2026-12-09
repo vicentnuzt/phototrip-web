@@ -115,3 +115,6 @@ details summary { cursor: pointer; font-weight: 600; }
 .chips.from { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px; padding: 5px 12px; cursor: pointer; }
 .chip.on { background: var(--pri); border-color: var(--pri); color: var(--pri-fg); }
+
+.guide { margin: 10px 0; padding-left: 22px; font-size: 14px; line-height: 1.5; }
+.guide li { margin-bottom: 6px; }
