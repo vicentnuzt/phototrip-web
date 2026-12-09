@@ -1,5 +1,7 @@
 # PhotoTrip Share
 
+Địa chỉ: https://phototrip-share.ldangtruong96.workers.dev
+
 Trạm trung chuyển ảnh gốc **tạm thời** giữa 2 thiết bị. Không nén, không giảm chất lượng.
 Không phải nơi lưu trữ: ảnh chính luôn nằm trên thiết bị của mỗi người.
 
