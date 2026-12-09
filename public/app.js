@@ -73,8 +73,8 @@ function renderUsage(u) {
 
 const NOTICE = `<div class="notice">
   <b>Đây chỉ là trạm trung chuyển, không phải nơi lưu trữ.</b>
-  Ảnh gốc của bạn vẫn nằm trên điện thoại, máy ảnh hay máy tính của bạn. Trang này chỉ giúp chuyển ảnh giữa 2 thiết bị
-  cho nhanh và không giảm chất lượng. Mỗi phiên tự xoá toàn bộ ảnh sau tối đa 7 ngày, hoặc ngay khi người tạo đóng phiên.
+  Ảnh gốc của bạn vẫn nằm trên điện thoại, máy ảnh hay máy tính của bạn. Trang này chỉ giúp chuyển ảnh giữa các thiết bị
+  trong một nhóm nhỏ (tối đa 4 người) cho nhanh và không giảm chất lượng. Mỗi phiên tự xoá toàn bộ ảnh sau tối đa 7 ngày, hoặc ngay khi người tạo đóng phiên.
 </div>`;
 
 /* ================= Trang chủ ================= */
@@ -82,12 +82,12 @@ async function homePage() {
   document.title = 'PhotoTrip Share';
   app.innerHTML = `
     <section class="hero">
-      <h1>Chuyển ảnh gốc giữa 2 thiết bị</h1>
+      <h1>Chuyển ảnh gốc giữa các thiết bị</h1>
       <p>Không nén, không giảm chất lượng: JPEG, HEIC, RAW, video đều giữ nguyên file gốc.
-         Tạo một phiên, gửi link cho người kia, rồi cả hai cùng gửi ảnh và tải ảnh của nhau về.</p>
+         Tạo một phiên cho 2–4 người, gửi link cho mọi người, rồi cùng gửi ảnh và tải ảnh của nhau về.</p>
     </section>
     ${NOTICE}
-    <ol class="steps"><li><b>Tạo phiên</b> (tối đa 7 ngày)</li><li><b>Gửi link hoặc mã QR</b> cho người kia</li><li><b>Cùng gửi và tải về</b> ảnh gốc, rồi đóng phiên</li></ol>
+    <ol class="steps"><li><b>Tạo phiên</b> (tối đa 7 ngày)</li><li><b>Gửi link hoặc mã QR</b> cho mọi người (tối đa 4 người)</li><li><b>Cùng gửi và tải về</b> ảnh gốc, rồi đóng phiên</li></ol>
     <section class="card" id="create"><p class="muted">Đang tải…</p></section>
     <section class="card" id="mine"></section>
     <section class="card"><details id="admin"><summary>Quản lý mọi phiên đang mở (cần mã PIN)</summary><div class="admin-body"></div></details></section>
@@ -127,7 +127,10 @@ function renderCreate(st) {
     <h2>Tạo phiên mới</h2>
     <form class="form" id="createForm">
       <label>Tên phiên<input name="name" maxlength="80" placeholder="Ví dụ: Ảnh Đà Lạt" required></label>
-      <label>Tên của bạn (để người kia biết)<input name="label" maxlength="40" placeholder="Không bắt buộc"></label>
+      <label>Tên của bạn (để mọi người biết)<input name="label" maxlength="40" placeholder="Không bắt buộc"></label>
+      <fieldset class="chips"><legend>Số người trong phiên (kể cả bạn)</legend>
+        ${[2, 3, 4].map(n => `<label><input type="radio" name="members" value="${n}" ${n === 2 ? 'checked' : ''}><span>${n} người</span></label>`).join('')}
+      </fieldset>
       <fieldset class="chips"><legend>Phiên tự xoá sau</legend>
         ${days.map(d => `<label><input type="radio" name="days" value="${d}" ${d === Math.min(3, st.maxDays) ? 'checked' : ''}><span>${d} ngày</span></label>`).join('')}
       </fieldset>
@@ -142,7 +145,7 @@ function renderCreate(st) {
     const f = e.target, btn = f.querySelector('button.primary');
     btn.disabled = true;
     try {
-      const r = await api('/sessions', { method: 'POST', body: { name: f.name.value, label: f.label.value, days: Number(f.days.value), pin: f.pin.value } });
+      const r = await api('/sessions', { method: 'POST', body: { name: f.name.value, label: f.label.value, days: Number(f.days.value), members: Number(f.members.value), pin: f.pin.value } });
       store.pin = f.pin.value;
       store.put({ id: r.id, token: r.token, role: 'owner', name: r.name, expiresAt: r.expiresAt, joinKey: r.joinKey });
       go('/s/' + r.id);
@@ -199,10 +202,10 @@ async function renderAdmin() {
 }
 
 /* ================= Trang phiên ================= */
-const S = { sid: null, token: null, state: null, version: 0, tab: 'in', selected: new Set(), timer: null, busy: false };
+const S = { sid: null, token: null, state: null, version: 0, tab: 'in', from: null, selected: new Set(), timer: null, busy: false };
 
 async function sessionPage(sid) {
-  Object.assign(S, { sid, state: null, version: 0, tab: 'in', selected: new Set() });
+  Object.assign(S, { sid, state: null, version: 0, tab: 'in', from: null, selected: new Set() });
   const key = new URLSearchParams(location.hash.slice(1)).get('k');
   const saved = store.get(sid);
   if (!saved && key) return joinPage(sid, key);
@@ -222,12 +225,12 @@ function joinPage(sid, key) {
   app.innerHTML = `
     <section class="card center">
       <h1>Bạn được mời vào một phiên chia sẻ ảnh</h1>
-      <p>Hai người cùng gửi ảnh gốc cho nhau qua phiên này. Không cần cài app hay đăng nhập.</p>
+      <p>Mọi người trong phiên (tối đa 4 người) cùng gửi ảnh gốc cho nhau. Không cần cài app hay đăng nhập.</p>
     </section>
     ${NOTICE}
     <section class="card">
       <form class="form" id="joinForm">
-        <label>Tên của bạn (để người kia biết)<input name="label" maxlength="40" placeholder="Không bắt buộc"></label>
+        <label>Tên của bạn (để mọi người biết)<input name="label" maxlength="40" placeholder="Nên điền, ví dụ: Lan"></label>
         <button class="btn primary">Vào phiên</button>
       </form>
     </section>`;
@@ -288,12 +291,18 @@ function renderSession() {
   const st = S.state; if (!st) return;
   S.lastChange = Date.now();
   const me = st.me, isOwner = me.role === 'owner';
-  const other = st.members.find(m => m.mid !== me.mid);
+  const max = st.session.maxMembers || 2;
+  const others = st.members.filter(m => m.mid !== me.mid);
+  const names = memberNames(st.members);
+  const nameOf = mid => names.get(mid) || 'Người đã rời phiên';
   const mineFiles = st.files.filter(f => f.owner === me.mid);
-  const inFiles = st.files.filter(f => f.owner !== me.mid);
+  const allIn = st.files.filter(f => f.owner !== me.mid);
+  const senders = [...new Set(allIn.map(f => f.owner))];
+  if (S.from && !senders.includes(S.from)) S.from = null;
+  const inFiles = S.from ? allIn.filter(f => f.owner === S.from) : allIn;
   const left = st.session.expiresAt - Date.now();
   const saved = store.get(S.sid) || {};
-  const otherName = other ? (other.label || (other.role === 'owner' ? 'Người tạo phiên' : 'Người kia')) : null;
+  const othersText = others.map(m => nameOf(m.mid)).join(', ');
   document.title = st.session.name + ' · PhotoTrip Share';
 
   // Giữ nguyên khung trang nếu đã có, chỉ vẽ lại các phần thay đổi.
@@ -321,7 +330,7 @@ function renderSession() {
     drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
     drop.ondragleave = () => drop.classList.remove('over');
     drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); Up.add([...e.dataTransfer.files]); };
-    $('.tabs').onclick = e => { const t = e.target.dataset.tab; if (t) { S.tab = t; S.selected.clear(); renderSession(); } };
+    $('.tabs').onclick = e => { const t = e.target.dataset.tab; if (t) { S.tab = t; S.from = null; S.selected.clear(); renderSession(); } };
     $('#gallery').onclick = onGalleryClick;
   }
   $('#sName').textContent = st.session.name;
@@ -330,54 +339,67 @@ function renderSession() {
     ? '<button class="btn danger" id="closeBtn">Đóng phiên ngay</button>'
     : '<button class="btn" id="leaveBtn">Rời phiên</button>';
   $('#closeBtn')?.addEventListener('click', closeSession);
-  $('#leaveBtn')?.addEventListener('click', () => {
-    if (confirm('Rời phiên? Bạn sẽ không vào lại được nếu không có link mới.')) { store.remove(S.sid); go('/'); }
+  $('#leaveBtn')?.addEventListener('click', async () => {
+    if (!confirm('Rời phiên? Bạn sẽ không vào lại được nếu không có link mới. Ảnh bạn đã gửi vẫn ở lại trong phiên.')) return;
+    try { await api(`/s/${S.sid}/members/me`, { method: 'DELETE', token: S.token }); } catch {}
+    store.remove(S.sid); go('/');
   });
 
-  // Người kia
+  // Thành viên và lời mời
   const peer = $('#peer');
-  if (isOwner && !other) {
+  const full = st.members.length >= max;
+  const list = st.members.map(m => `<li><b>${esc(nameOf(m.mid))}</b>${m.mid === me.mid ? ' (bạn)' : ''}${m.role === 'owner' ? ' · người tạo' : ''}
+      ${isOwner && m.role !== 'owner' ? `<button class="link small" data-kick="${esc(m.mid)}">Cho rời phiên</button>` : ''}</li>`).join('');
+  let invite = '';
+  if (isOwner && !full) {
     const link = `${location.origin}/s/${S.sid}#k=${saved.joinKey || ''}`;
-    peer.innerHTML = `<h2>Mời người kia</h2>
-      <div class="invite"><div class="qr" id="qr"></div>
-        <div class="grow"><p>Gửi link này hoặc cho người kia quét mã QR. Phiên chỉ dành cho <b>2 người</b>.</p>
+    invite = `<div class="invite"><div class="qr" id="qr"></div>
+        <div class="grow"><p>Gửi link này hoặc cho mọi người quét mã QR. Còn <b>${max - st.members.length}</b> chỗ trong phiên.</p>
         <input class="link-box" readonly value="${esc(link)}">
         <div class="row"><button class="btn primary" id="copyBtn">Sao chép link</button>
         ${navigator.share ? '<button class="btn" id="shareBtn">Chia sẻ…</button>' : ''}</div></div></div>`;
+    peer.dataset.link = link;
+  }
+  peer.innerHTML = `<h2>${isOwner && !full ? 'Mời mọi người' : 'Thành viên'} <span class="muted small">${st.members.length}/${max} người</span></h2>
+    ${invite}<ul class="members">${list}</ul>`;
+  if (invite) {
+    const link = peer.dataset.link;
     drawQr($('#qr'), link);
     $('#copyBtn').onclick = async () => { try { await navigator.clipboard.writeText(link); toast('Đã sao chép link.'); } catch { $('.link-box').select(); } };
     $('#shareBtn')?.addEventListener('click', () => navigator.share({ title: st.session.name, text: 'Vào phiên chia sẻ ảnh gốc với mình:', url: link }).catch(() => {}));
-  } else if (isOwner) {
-    peer.innerHTML = `<p>✓ <b>${esc(otherName)}</b> đã vào phiên.
-      <button class="link" id="reinvite">Mời lại (nếu họ cần vào bằng thiết bị khác)</button></p>`;
-    $('#reinvite').onclick = async () => {
-      if (!confirm(`Cho ${otherName} rời phiên để mời lại? Ảnh họ đã gửi vẫn được giữ.`)) return;
-      await api(`/s/${S.sid}/guest`, { method: 'DELETE', token: S.token }); poll();
-    };
-  } else {
-    peer.innerHTML = `<p>Bạn đang chia sẻ ảnh với <b>${esc(otherName || 'người tạo phiên')}</b>.</p>`;
   }
+  peer.onclick = async e => {
+    const mid = e.target.dataset.kick; if (!mid) return;
+    if (!confirm(`Cho ${nameOf(mid)} rời phiên? Ảnh họ đã gửi vẫn được giữ, và chỗ trống có thể mời người khác (hoặc chính họ bằng thiết bị khác).`)) return;
+    try { await api(`/s/${S.sid}/members/${mid}`, { method: 'DELETE', token: S.token }); poll(); } catch (err) { toast(err.message); }
+  };
 
   // Tab
   const dl = store.downloaded(S.sid);
   const inGot = inFiles.filter(f => dl.has(f.id)).length;
-  $('[data-tab="in"]').textContent = `Nhận được (${inFiles.length})`;
+  $('[data-tab="in"]').textContent = `Nhận được (${allIn.length})`;
   $('[data-tab="out"]').textContent = `Bạn đã gửi (${mineFiles.length})`;
   $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
 
   const files = S.tab === 'in' ? inFiles : mineFiles;
   for (const id of [...S.selected]) if (!files.some(f => f.id === id)) S.selected.delete(id);
   const g = $('#gallery');
+  // Lọc theo người gửi khi nhận ảnh từ nhiều người.
+  const fromBar = S.tab === 'in' && senders.length > 1
+    ? `<div class="chips from">${[null, ...senders].map(mid => {
+        const n = mid ? allIn.filter(f => f.owner === mid).length : allIn.length;
+        return `<button class="chip ${S.from === mid ? 'on' : ''}" data-from="${mid || ''}">${esc(mid ? nameOf(mid) : 'Tất cả')} (${n})</button>`;
+      }).join('')}</div>` : '';
   if (!files.length) {
-    g.innerHTML = `<p class="muted center pad">${S.tab === 'in'
-      ? (other ? `Chưa nhận được ảnh nào. Khi ${esc(otherName)} gửi, ảnh sẽ tự hiện ở đây.` : 'Chưa có ai vào phiên.')
+    g.innerHTML = fromBar + `<p class="muted center pad">${S.tab === 'in'
+      ? (others.length ? `Chưa nhận được ảnh nào. Khi ${esc(othersText)} gửi, ảnh sẽ tự hiện ở đây.` : 'Chưa có ai vào phiên.')
       : 'Bạn chưa gửi ảnh nào.'}</p>`;
     return;
   }
   const total = files.reduce((a, f) => a + f.size, 0);
   const selCount = S.selected.size;
   const canShare = IS_IOS && !!navigator.canShare;
-  g.innerHTML = `
+  g.innerHTML = fromBar + `
     <div class="toolbar">
       <span class="muted small">${files.length} file · ${fmtBytes(total)}${S.tab === 'in' ? ` · đã tải về máy này ${inGot}/${files.length}` : ''}</span>
       <span class="grow"></span>
@@ -387,11 +409,20 @@ function renderSession() {
         ${selCount ? '' : `<button class="btn small" data-act="new">Chọn ảnh chưa tải</button>`}`
       : `<button class="btn danger small" data-act="del" ${selCount ? '' : 'disabled'}>Xoá khỏi trạm${selCount ? ` (${selCount})` : ''}</button>`}
     </div>
-    <div class="grid">${files.map(f => tileHtml(f, dl.has(f.id))).join('')}</div>`;
+    <div class="grid">${files.map(f => tileHtml(f, dl.has(f.id), S.tab === 'in' && senders.length > 1 ? nameOf(f.owner) : '')).join('')}</div>`;
 }
 
 function mediaUrl(f, v) { return `/api/s/${S.sid}/f/${f.id}/${v}`; }
-function tileHtml(f, got) {
+function memberNames(members) {
+  const map = new Map();
+  let k = 0;
+  for (const m of members) {
+    if (m.role === 'owner') map.set(m.mid, m.label || 'Người tạo phiên');
+    else { k++; map.set(m.mid, m.label || 'Khách ' + k); }
+  }
+  return map;
+}
+function tileHtml(f, got, from = '') {
   const sel = S.selected.has(f.id);
   const badge = f.kind === 'video' ? (f.duration ? '▶ ' + fmtDur(f.duration) : '▶ ' + extLabel(f.name))
     : (f.kind === 'jpeg' ? '' : extLabel(f.name));
@@ -402,13 +433,17 @@ function tileHtml(f, got) {
     ${badge ? `<span class="badge">${esc(badge)}</span>` : ''}
     ${got ? '<span class="badge got">✓ Đã tải</span>' : ''}
     <button class="check" data-check aria-label="Chọn">${sel ? '✓' : ''}</button>
-    <div class="cap">${esc(f.name)} · ${fmtBytes(f.size)}</div></div>`;
+    <div class="cap">${from ? esc(from) + ' · ' : ''}${esc(f.name)} · ${fmtBytes(f.size)}</div></div>`;
 }
 
 function onGalleryClick(e) {
+  const fromBtn = e.target.closest('[data-from]');
+  if (fromBtn) { S.from = fromBtn.dataset.from || null; S.selected.clear(); return renderSession(); }
   const act = e.target.closest('[data-act]')?.dataset.act;
   const st = S.state; if (!st) return;
-  const files = S.tab === 'in' ? st.files.filter(f => f.owner !== st.me.mid) : st.files.filter(f => f.owner === st.me.mid);
+  const files = S.tab === 'in'
+    ? st.files.filter(f => f.owner !== st.me.mid && (!S.from || f.owner === S.from))
+    : st.files.filter(f => f.owner === st.me.mid);
   if (act === 'all') {
     if (S.selected.size === files.length) S.selected.clear(); else files.forEach(f => S.selected.add(f.id));
     return renderSession();
@@ -430,7 +465,7 @@ function onGalleryClick(e) {
 }
 
 async function closeSession() {
-  if (!confirm('Đóng phiên ngay?\n\nMọi ảnh của cả 2 người sẽ bị xoá khỏi trạm. Ảnh trên máy của bạn không bị ảnh hưởng.')) return;
+  if (!confirm('Đóng phiên ngay?\n\nMọi ảnh của mọi người trong phiên sẽ bị xoá khỏi trạm. Ảnh trên máy của bạn không bị ảnh hưởng.')) return;
   try {
     const r = await api(`/s/${S.sid}/close`, { method: 'POST', token: S.token });
     renderUsage(r.usage); endedPage('closed');

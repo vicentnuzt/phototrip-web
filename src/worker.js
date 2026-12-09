@@ -13,12 +13,13 @@ const MAX_EXTRA = 4 * 1024 * 1024;       // ảnh thu nhỏ + xem trước tối
 const STALE_UPLOAD_MS = 6 * 3600 * 1000; // tải lên dở quá 6 giờ thì huỷ
 const KEEP_ROWS_MS = 30 * 86400 * 1000;  // giữ thông tin phiên đã kết thúc 30 ngày (không còn file)
 const COOKIE_AGE = 8 * 86400;
+const MAX_MEMBERS = 4;                   // tối đa 4 người mỗi phiên
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sessions (
      id TEXT PRIMARY KEY, name TEXT NOT NULL, join_hash TEXT NOT NULL,
      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, closed_at INTEGER,
-     version INTEGER NOT NULL DEFAULT 1)`,
+     version INTEGER NOT NULL DEFAULT 1, max_members INTEGER NOT NULL DEFAULT 2)`,
   `CREATE TABLE IF NOT EXISTS members (
      session_id TEXT NOT NULL, token_hash TEXT NOT NULL, mid TEXT NOT NULL, role TEXT NOT NULL,
      label TEXT, joined_at INTEGER NOT NULL, PRIMARY KEY (session_id, token_hash))`,
@@ -36,8 +37,16 @@ const SCHEMA = [
 ];
 
 let ready = null;
+async function migrate(env) {
+  await env.DB.batch(SCHEMA.map(s => env.DB.prepare(s)));
+  // Bảng sessions tạo từ bản cũ chưa có cột max_members.
+  const cols = await env.DB.prepare(`PRAGMA table_info(sessions)`).all();
+  if (!cols.results.some(c => c.name === 'max_members')) {
+    await env.DB.prepare(`ALTER TABLE sessions ADD COLUMN max_members INTEGER NOT NULL DEFAULT 2`).run();
+  }
+}
 function init(env) {
-  ready ??= env.DB.batch(SCHEMA.map(s => env.DB.prepare(s))).catch(e => { ready = null; throw e; });
+  ready ??= migrate(env).catch(e => { ready = null; throw e; });
   return ready;
 }
 
@@ -148,7 +157,7 @@ async function auth(env, req, sid) {
   const token = hdr?.startsWith('Bearer ') ? hdr.slice(7) : cookieOf(req, 'pt_' + sid);
   if (!token) return null;
   const row = await env.DB.prepare(
-    `SELECT m.mid, m.role, m.label, s.id, s.name, s.created_at, s.expires_at, s.closed_at, s.version
+    `SELECT m.mid, m.role, m.label, s.id, s.name, s.created_at, s.expires_at, s.closed_at, s.version, s.max_members
        FROM members m JOIN sessions s ON s.id = m.session_id
       WHERE m.session_id = ? AND m.token_hash = ?`,
   ).bind(sid, await sha(token)).first();
@@ -276,19 +285,20 @@ async function api(req, env, ctx, url) {
     const r = await checkPin(env, req, b.pin);
     if (r !== 'ok') return pinError(r);
     const days = Math.max(1, Math.min(maxDays(env), Math.round(Number(b.days) || 1)));
+    const people = Math.max(2, Math.min(MAX_MEMBERS, Math.round(Number(b.members) || 2)));
     const now = Date.now();
     const sid = randomId(12);
     const joinKey = randomId(18);
     const token = randomId(24);
     const name = clean(b.name, 80) || 'Chia sẻ ảnh';
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO sessions (id, name, join_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
-        .bind(sid, name, await sha(joinKey), now, now + days * 86400e3),
+      env.DB.prepare(`INSERT INTO sessions (id, name, join_hash, created_at, expires_at, max_members) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(sid, name, await sha(joinKey), now, now + days * 86400e3, people),
       env.DB.prepare(`INSERT INTO members (session_id, token_hash, mid, role, label, joined_at) VALUES (?, ?, ?, 'owner', ?, ?)`)
         .bind(sid, await sha(token), randomId(6), clean(b.label, 40) || null, now),
     ]);
     ctx.waitUntil(cleanup(env).catch(() => {}));
-    return json({ id: sid, token, joinKey, name, expiresAt: now + days * 86400e3 }, 200, { 'set-cookie': setCookie(sid, token, req) });
+    return json({ id: sid, token, joinKey, name, expiresAt: now + days * 86400e3, maxMembers: people }, 200, { 'set-cookie': setCookie(sid, token, req) });
   }
 
   // /api/admin/*  { pin }
@@ -329,14 +339,15 @@ async function api(req, env, ctx, url) {
     const me = await auth(env, req, sid);
     if (me) return json({ token: me.token, role: me.role }, 200, { 'set-cookie': setCookie(sid, me.token, req) });
     const token = randomId(24);
-    // Chỉ thêm khách khi phiên chưa có khách (phiên dành cho đúng 2 người).
+    // Chỉ thêm khi phiên còn chỗ (một câu lệnh nên không vượt quá số người dù nhiều người vào cùng lúc).
     const r = await env.DB.prepare(
       `INSERT INTO members (session_id, token_hash, mid, role, label, joined_at)
        SELECT ?1, ?2, ?3, 'guest', ?4, ?5
-        WHERE NOT EXISTS (SELECT 1 FROM members WHERE session_id = ?1 AND role = 'guest')`,
+        WHERE (SELECT COUNT(*) FROM members WHERE session_id = ?1)
+            < (SELECT max_members FROM sessions WHERE id = ?1)`,
     ).bind(sid, await sha(token), randomId(6), clean(b.label, 40) || null, Date.now()).run();
     if (r.meta.changes !== 1) {
-      return fail(409, 'Phiên này đã đủ 2 người. Nhờ người tạo phiên bấm "Mời lại" nếu bạn cần vào bằng thiết bị khác.', { code: 'full' });
+      return fail(409, `Phiên này đã đủ ${s.max_members || 2} người. Nhờ người tạo phiên cho một người rời phiên nếu bạn cần vào.`, { code: 'full' });
     }
     await bump(env, sid);
     return json({ token, role: 'guest' }, 200, { 'set-cookie': setCookie(sid, token, req) });
@@ -361,7 +372,7 @@ async function api(req, env, ctx, url) {
     ]);
     return json({
       version: me.version,
-      session: { id: sid, name: me.name, createdAt: me.created_at, expiresAt: me.expires_at },
+      session: { id: sid, name: me.name, createdAt: me.created_at, expiresAt: me.expires_at, maxMembers: me.max_members || 2 },
       me: { mid: me.mid, role: me.role },
       members: members.results,
       files: files.results,
@@ -379,10 +390,13 @@ async function api(req, env, ctx, url) {
     return json({ ok: true, usage: await usage(env) });
   }
 
-  // DELETE /api/s/:sid/guest — người tạo mời lại (cho khách vào lại bằng thiết bị khác)
-  if (rest[0] === 'guest' && method === 'DELETE') {
-    if (me.role !== 'owner') return fail(403, 'Chỉ người tạo phiên mới làm được.');
-    await env.DB.prepare(`DELETE FROM members WHERE session_id = ? AND role = 'guest'`).bind(sid).run();
+  // DELETE /api/s/:sid/members/:mid — người tạo cho một người rời phiên, hoặc tự rời phiên (mid = 'me')
+  if (rest[0] === 'members' && rest[1] && method === 'DELETE') {
+    const target = rest[1] === 'me' ? me.mid : rest[1];
+    if (target === me.mid && me.role === 'owner') return fail(400, 'Người tạo phiên không rời được, hãy đóng phiên.');
+    if (target !== me.mid && me.role !== 'owner') return fail(403, 'Chỉ người tạo phiên mới làm được.');
+    const r = await env.DB.prepare(`DELETE FROM members WHERE session_id = ? AND mid = ? AND role = 'guest'`).bind(sid, target).run();
+    if (!r.meta.changes) return fail(404, 'Không tìm thấy người này trong phiên.');
     await bump(env, sid);
     return json({ ok: true });
   }

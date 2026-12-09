@@ -110,3 +110,8 @@ details summary { cursor: pointer; font-weight: 600; }
 .viewer .btn.primary { background: var(--pri); border-color: var(--pri); color: var(--pri-fg); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; max-width: min(92vw, 520px);
   background: #1d2725; color: #fff; padding: 10px 16px; border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 14px; }
+.members { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.members li { font-size: 15px; }
+.chips.from { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.chip.on { background: var(--pri); border-color: var(--pri); color: var(--pri-fg); }
