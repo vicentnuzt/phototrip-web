@@ -396,7 +396,9 @@ function tileHtml(f, got) {
   const badge = f.kind === 'video' ? (f.duration ? '▶ ' + fmtDur(f.duration) : '▶ ' + extLabel(f.name))
     : (f.kind === 'jpeg' ? '' : extLabel(f.name));
   return `<div class="tile ${sel ? 'sel' : ''}" data-fid="${esc(f.id)}">
-    ${f.has_thumb ? `<img loading="lazy" src="${mediaUrl(f, 't')}" alt="">` : `<div class="ph">${esc(extLabel(f.name))}</div>`}
+    ${f.has_thumb || ['jpeg', 'raw'].includes(f.kind)
+      ? `<img loading="lazy" src="${mediaUrl(f, 't')}" alt="" onerror="this.outerHTML='<div class=ph>${esc(extLabel(f.name))}</div>'">`
+      : `<div class="ph">${esc(extLabel(f.name))}</div>`}
     ${badge ? `<span class="badge">${esc(badge)}</span>` : ''}
     ${got ? '<span class="badge got">✓ Đã tải</span>' : ''}
     <button class="check" data-check aria-label="Chọn">${sel ? '✓' : ''}</button>
@@ -470,6 +472,35 @@ async function saveFiles(list) {
   toast('Trình duyệt có thể hỏi cho phép tải nhiều file, hãy bấm Cho phép.', 6000);
 }
 
+/* Tải file gốc về bộ nhớ, file lớn thì tải nhiều đoạn song song cho nhanh. */
+async function fetchOriginal(f, onProgress) {
+  const url = mediaUrl(f, 'o'), headers = { authorization: 'Bearer ' + S.token };
+  const CHUNK = 8 * 1024 * 1024;
+  if (f.size <= 2 * CHUNK) {
+    const r = await fetch(url, { headers });
+    if (!r.ok) throw new Error('Lỗi ' + r.status);
+    const b = await r.blob(); onProgress?.(f.size); return b;
+  }
+  const count = Math.ceil(f.size / CHUNK), parts = new Array(count), got = new Array(count).fill(0);
+  let next = 0;
+  const worker = async () => {
+    while (next < count) {
+      const i = next++;
+      const start = i * CHUNK, end = Math.min(f.size, start + CHUNK) - 1;
+      parts[i] = await withRetry(async () => {
+        const r = await fetch(url, { headers: { ...headers, range: `bytes=${start}-${end}` } });
+        if (r.status !== 206 && r.status !== 200) throw Object.assign(new Error('Lỗi ' + r.status), { status: r.status });
+        const b = await r.blob();
+        if (b.size !== end - start + 1) throw Object.assign(new Error('Thiếu dữ liệu'), { retry: true });
+        return b;
+      });
+      got[i] = parts[i].size; onProgress?.(got.reduce((a, x) => a + x, 0));
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return new Blob(parts, { type: f.type || 'application/octet-stream' });
+}
+
 async function saveToFolder(dir, list) {
   const panel = modal(`<h2>Đang lưu vào thư mục</h2><p id="svText"></p><div class="bar big"><i id="svBar"></i></div>`, false);
   const done = new Set();
@@ -480,9 +511,13 @@ async function saveToFolder(dir, list) {
       for (let n = 1; ; n++) { try { await dir.getFileHandle(name); name = f.name.replace(/(\.[^.]*)?$/, ` (${n})$1`); } catch { break; } }
       const fh = await dir.getFileHandle(name, { create: true });
       const w = await fh.createWritable();
-      const r = await fetch(mediaUrl(f, 'o'), { headers: { authorization: 'Bearer ' + S.token } });
-      if (!r.ok) throw new Error('Lỗi ' + r.status);
-      await r.body.pipeTo(w);
+      if (f.size > 1e9) {
+        const r = await fetch(mediaUrl(f, 'o'), { headers: { authorization: 'Bearer ' + S.token } });
+        if (!r.ok) throw new Error('Lỗi ' + r.status);
+        await r.body.pipeTo(w);
+      } else {
+        await w.write(await fetchOriginal(f)); await w.close();
+      }
       store.markDownloaded(S.sid, f.id); done.add(f.id);
     } catch (err) { toast(`${f.name}: ${err.message}`); }
     $('#svBar').style.width = ((i + 1) / list.length * 100) + '%';
@@ -512,9 +547,7 @@ async function shareFiles(list) {
     for (const [i, f] of batch.entries()) {
       $('#shText').textContent = `Đợt ${bi + 1}/${batches.length}: đang tải ${i + 1}/${batch.length} – ${f.name}`;
       try {
-        const r = await fetch(mediaUrl(f, 'o'), { headers: { authorization: 'Bearer ' + S.token } });
-        if (!r.ok) throw new Error('Lỗi ' + r.status);
-        const blob = await r.blob();
+        const blob = await fetchOriginal(f);
         files.push(new File([blob], f.name, { type: f.type || blob.type || 'application/octet-stream', lastModified: f.taken_at || Date.now() }));
       } catch (err) { toast(`${f.name}: ${err.message}`); }
       $('#shBar').style.width = (((bi + (i + 1) / batch.length) / batches.length) * 100) + '%';
@@ -555,7 +588,7 @@ function openViewer(list, index) {
     const mine = f.owner === S.state.me.mid;
     const isOwner = S.state.me.role === 'owner';
     const viewable = f.kind === 'jpeg' || (f.kind === 'heif' && IS_IOS);
-    const src = f.has_preview ? mediaUrl(f, 'p') : viewable ? mediaUrl(f, 'o') : f.has_thumb ? mediaUrl(f, 't') : '';
+    const src = f.has_preview ? mediaUrl(f, 'p') : viewable ? mediaUrl(f, 'o') : (f.has_thumb || f.kind === 'raw') ? mediaUrl(f, 't') : '';
     box.innerHTML = `
       <div class="stage">
         ${f.kind === 'video'
@@ -611,6 +644,15 @@ function modal(html, closable = true, cls = '') {
 }
 
 /* ---------------- Gửi ảnh (tải lên) ---------------- */
+/* Tạo ảnh xem trước lần lượt từng file: giải mã nhiều ảnh lớn cùng lúc dễ làm Safari trên iPhone bị lỗi bộ nhớ. */
+const Prep = {
+  max: IS_MOBILE ? 1 : 2, active: 0, waiting: [],
+  async run(fn) {
+    if (this.active >= this.max) await new Promise(r => this.waiting.push(r));
+    this.active++;
+    try { return await fn(); } finally { this.active--; this.waiting.shift()?.(); }
+  },
+};
 const Up = {
   items: [],
   active: 0,
@@ -638,7 +680,7 @@ const Up = {
     const { file, sid, token } = it;
     try {
       it.state = 'prep'; this.render();
-      const meta = await prepareMedia(file);
+      const meta = await Prep.run(() => prepareMedia(file));
       const extra = (meta.thumb?.size || 0) + (meta.preview?.size || 0);
       const r = await api(`/s/${sid}/files`, {
         method: 'POST', token,
@@ -666,7 +708,7 @@ const Up = {
             parts.push({ partNumber: p.partNumber, etag: p.etag });
           }
         };
-        await Promise.all([worker(), worker()]);
+        await Promise.all([worker(), worker(), worker()]);
         await withRetry(() => api(`${base}/complete`, { method: 'POST', token, body: { parts } }));
       }
       it.loaded = file.size; it.state = 'done';

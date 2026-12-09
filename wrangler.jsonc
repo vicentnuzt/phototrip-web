@@ -12,14 +12,18 @@
     "run_worker_first": ["/api/*"]
   },
   // R2 bucket và D1 database đã tạo sẵn trong tài khoản Cloudflare.
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "phototrip-share-files" }],
+  // FILES: bucket ở châu Á (nhanh hơn từ Việt Nam). OLD_FILES: bucket cũ ở Mỹ, chỉ còn đọc/xoá file cũ.
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "phototrip-share-apac" },
+    { "binding": "OLD_FILES", "bucket_name": "phototrip-share-files" }
+  ],
   "d1_databases": [{ "binding": "DB", "database_name": "phototrip-share", "database_id": "798d0dbc-a3e8-495f-8287-01f3485dd622" }],
   // Mỗi giờ dọn phiên hết hạn và tải lên dở dang.
   "triggers": { "crons": ["17 * * * *"] },
   "vars": {
-    // Tổng dung lượng tối đa của mọi phiên (byte). 10 GB miễn phí của R2 dùng chung cho cả tài khoản
-    // (còn bucket khác), nên để 9 GB, chừa khoảng 1 GB cho các bucket còn lại.
-    "LIMIT_BYTES": "9000000000",
+    // Tổng dung lượng tối đa của mọi phiên (byte). 10 GB miễn phí của R2 tính chung cho cả tài khoản;
+    // để 9,5 GB, chừa 0,5 GB cho các bucket khác (bucket khác hiện chỉ dùng chưa tới 1 MB).
+    "LIMIT_BYTES": "9500000000",
     "MAX_DAYS": "7"
   },
   "observability": { "enabled": true }

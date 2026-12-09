@@ -124,6 +124,87 @@ async function mp4Time(file) {
 }
 
 /* ---------- Giải mã và thu nhỏ ---------- */
+/* Kích thước và hướng xoay của JPEG, đọc từ phần đầu file (không giải mã ảnh). */
+async function jpegInfo(blob) {
+  try {
+    const v = new DataView(await blob.slice(0, 393216).arrayBuffer());
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    const out = { width: 0, height: 0, orientation: 1, embedded: [] };
+    for (let p = 2; p + 4 <= v.byteLength;) {
+      if (v.getUint8(p) !== 0xFF) { p++; continue; }
+      const m = v.getUint8(p + 1);
+      if (m === 0xFF) { p++; continue; }
+      if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
+      if (m === 0xDA || m === 0xD9) break;
+      const len = v.getUint16(p + 2);
+      if (m === 0xE1 && p + 10 < v.byteLength && v.getUint32(p + 4) === 0x45786966) readExifBits(v, p + 10, out);
+      if (m === 0xE2 && p + 8 < v.byteLength && v.getUint32(p + 4) === 0x4D504600) readMpf(v, p + 8, out);
+      if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC && p + 9 <= v.byteLength) {
+        out.height = v.getUint16(p + 5); out.width = v.getUint16(p + 7);
+        break;
+      }
+      p += 2 + len;
+    }
+    return out;
+  } catch { return null; }
+}
+/* Hướng xoay (0x0112) và ảnh thu nhỏ IFD1 trong EXIF. */
+function readExifBits(v, t, out) {
+  try {
+    const le = v.getUint16(t) === 0x4949;
+    const u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
+    const ifd0 = u32(4);
+    const n0 = u16(ifd0);
+    for (let i = 0; i < n0; i++) { const e = ifd0 + 2 + i * 12; if (u16(e) === 0x0112) out.orientation = u16(e + 8) || 1; }
+    const ifd1 = u32(ifd0 + 2 + n0 * 12);
+    if (!ifd1 || t + ifd1 + 2 > v.byteLength) return;
+    let off = 0, size = 0;
+    for (let i = 0, n = u16(ifd1); i < n; i++) {
+      const e = ifd1 + 2 + i * 12; if (t + e + 12 > v.byteLength) break;
+      const tag = u16(e); if (tag === 0x0201) off = u32(e + 8); if (tag === 0x0202) size = u32(e + 8);
+    }
+    if (off && size) out.embedded.push({ offset: t + off, size, rotate: true });
+  } catch {}
+}
+/* Ảnh xem trước lớn trong khối MPF (nhiều máy ảnh Fujifilm, Canon… có sẵn). */
+function readMpf(v, t, out) {
+  try {
+    const le = v.getUint16(t) === 0x4949;
+    const u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
+    const ifd = u32(4);
+    for (let i = 0, n = u16(ifd); i < n; i++) {
+      const e = ifd + 2 + i * 12;
+      if (u16(e) !== 0xB002) continue;
+      const count = u32(e + 4) / 16, base = u32(e + 8);
+      for (let k = 1; k < count; k++) {
+        const size = u32(base + k * 16 + 4), off = u32(base + k * 16 + 8);
+        if (size > 1000 && off) out.embedded.push({ offset: t + off, size, rotate: false });
+      }
+    }
+  } catch {}
+}
+function rotateCanvas(src, orientation) {
+  const turn = orientation === 6 || orientation === 8;
+  const c = document.createElement('canvas');
+  c.width = turn ? src.height : src.width; c.height = turn ? src.width : src.height;
+  const g = c.getContext('2d');
+  if (orientation === 3) { g.translate(c.width, c.height); g.rotate(Math.PI); }
+  if (orientation === 6) { g.translate(c.width, 0); g.rotate(Math.PI / 2); }
+  if (orientation === 8) { g.translate(0, c.height); g.rotate(-Math.PI / 2); }
+  g.drawImage(src, 0, 0);
+  return c;
+}
+function toJpeg(src, max, quality) {
+  const w0 = src.width || src.naturalWidth, h0 = src.height || src.naturalHeight;
+  const r = Math.min(1, max / Math.max(w0, h0));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w0 * r)); c.height = Math.max(1, Math.round(h0 * r));
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, 0, 0, c.width, c.height);
+  return new Promise(res => c.toBlob(b => { c.width = c.height = 0; res(b); }, 'image/jpeg', quality));
+}
 function loadImage(blob) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob), img = new Image();
@@ -132,17 +213,50 @@ function loadImage(blob) {
     img.src = url;
   });
 }
-function drawScaled(img, max, quality) {
-  const w0 = img.naturalWidth, h0 = img.naturalHeight;
-  const r = Math.min(1, max / Math.max(w0, h0));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(w0 * r)); c.height = Math.max(1, Math.round(h0 * r));
-  const g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(img, 0, 0, c.width, c.height);
-  return new Promise(res => c.toBlob(b => { c.width = c.height = 0; res(b); }, 'image/jpeg', quality));
+/**
+ * Giải mã ảnh ở kích thước nhỏ (tối đa `max` px) để không tốn bộ nhớ — quan trọng trên iPhone với ảnh 40 MP.
+ * Trả về một nguồn vẽ được (ImageBitmap / canvas / img) đã xoay đúng chiều, hoặc null.
+ */
+async function decodeSmall(blob, max, info) {
+  // 1. createImageBitmap có thu nhỏ ngay khi giải mã (Chrome, Safari 15+).
+  if (window.createImageBitmap && info && info.width && info.height) {
+    try {
+      const s = Math.min(1, max / Math.max(info.width, info.height));
+      const bmp = await createImageBitmap(blob, { resizeWidth: Math.max(1, Math.round(info.width * s)), resizeQuality: 'high', imageOrientation: 'from-image' });
+      if (bmp.width > 0) {
+        // Trình duyệt chưa xoay theo EXIF (ảnh dọc vẫn nằm ngang) thì tự xoay.
+        if (info.orientation >= 5 && (bmp.width > bmp.height) === (info.width > info.height)) {
+          const c = rotateCanvas(bmp, info.orientation); bmp.close && bmp.close();
+          return { src: c, w: c.width, h: c.height, close: () => { c.width = c.height = 0; } };
+        }
+        return { src: bmp, w: bmp.width, h: bmp.height, close: () => bmp.close && bmp.close() };
+      }
+    } catch {}
+  }
+  // 2. Thẻ <img> (trình duyệt tự xoay theo EXIF).
+  try {
+    const { img, url } = await loadImage(blob);
+    return { src: img, w: img.naturalWidth, h: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
+  } catch {}
+  return null;
 }
+/* Ảnh nhúng sẵn trong JPEG (MPF hoặc ảnh thu nhỏ EXIF), dùng khi trình duyệt không giải mã nổi ảnh gốc. */
+async function embeddedPreview(file, info) {
+  if (!info) return null;
+  const list = info.embedded.filter(e => e.offset + e.size <= file.size).sort((a, b) => b.size - a.size);
+  for (const e of list) {
+    try {
+      const part = file.slice(e.offset, e.offset + e.size, 'image/jpeg');
+      const { img, url } = await loadImage(part);
+      try {
+        const src = e.rotate && info.orientation > 1 ? rotateCanvas(img, info.orientation) : img;
+        return { thumb: await toJpeg(src, 480, 0.8), preview: e.size > 100000 ? await toJpeg(src, 2048, 0.85) : null };
+      } finally { URL.revokeObjectURL(url); }
+    } catch {}
+  }
+  return null;
+}
+
 function videoThumb(file) {
   return new Promise(res => {
     const u = URL.createObjectURL(file), v = document.createElement('video');
@@ -179,16 +293,25 @@ async function prepareMedia(file) {
     const src = kind === 'raw' ? await rawPreview(file) : file;
     out.takenAt = (await takenAt(file)) || (src && src !== file ? await takenAt(src) : 0) || file.lastModified || 0;
     if (!src) return out;
-    let loaded;
-    try { loaded = await loadImage(src); } catch { return out; } // ví dụ HEIC trên Chrome: không xem trước được
-    const { img, url } = loaded;
-    try {
-      out.width = img.naturalWidth; out.height = img.naturalHeight;
-      out.thumb = await drawScaled(img, 480, 0.8);
-      // JPEG nhỏ thì xem thẳng file gốc, không cần bản xem trước.
-      const small = kind === 'jpeg' && file.size <= 3e6 && Math.max(out.width, out.height) <= 2560;
-      if (!small) out.preview = await drawScaled(img, 2048, 0.85);
-    } finally { URL.revokeObjectURL(url); }
+    const info = await jpegInfo(src);
+    if (info && info.width) {
+      const turn = info.orientation >= 5;
+      out.width = turn ? info.height : info.width; out.height = turn ? info.width : info.height;
+    }
+    const small = kind === 'jpeg' && file.size <= 3e6 && info && Math.max(info.width, info.height) <= 2560;
+    const d = await decodeSmall(src, small ? 480 : 2048, info);
+    if (d) {
+      try {
+        if (!out.width) { out.width = d.w; out.height = d.h; }
+        // JPEG nhỏ thì xem thẳng file gốc, không cần bản xem trước.
+        if (!small) out.preview = await toJpeg(d.src, 2048, 0.85);
+        out.thumb = await toJpeg(d.src, 480, 0.8);
+      } finally { d.close(); }
+    }
+    if (!out.thumb) {
+      const e = await embeddedPreview(src, info);
+      if (e) { out.thumb = e.thumb; out.preview = out.preview || e.preview; }
+    }
   } catch {}
   return out;
 }

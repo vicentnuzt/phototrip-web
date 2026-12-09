@@ -7,8 +7,8 @@
  * - Cron mỗi giờ xoá phiên hết hạn, tải lên dở dang và file mồ côi.
  */
 
-const PART_SIZE = 32 * 1024 * 1024;      // mỗi phần khi tải file lớn (dưới giới hạn 100 MB mỗi request)
-const SINGLE_MAX = 48 * 1024 * 1024;     // file nhỏ hơn: tải lên một lần
+const PART_SIZE = 10 * 1024 * 1024;      // mỗi phần khi tải file lớn; nhiều phần nhỏ gửi song song nhanh hơn
+const SINGLE_MAX = 10 * 1024 * 1024;     // file nhỏ hơn: tải lên một lần
 const MAX_EXTRA = 4 * 1024 * 1024;       // ảnh thu nhỏ + xem trước tối đa cho mỗi file
 const STALE_UPLOAD_MS = 6 * 3600 * 1000; // tải lên dở quá 6 giờ thì huỷ
 const KEEP_ROWS_MS = 30 * 86400 * 1000;  // giữ thông tin phiên đã kết thúc 30 ngày (không còn file)
@@ -162,22 +162,35 @@ function ended(s) {
 
 /* ---------------- xoá dữ liệu ---------------- */
 
+/** Các bucket đang dùng: FILES (mới) và OLD_FILES (bucket cũ, chỉ đọc và xoá cho đến khi trống). */
+const buckets = env => [env.FILES, env.OLD_FILES].filter(Boolean);
+
 async function deletePrefix(env, prefix) {
-  let cursor;
   let count = 0;
-  do {
-    const list = await env.FILES.list({ prefix, cursor, limit: 1000 });
-    const keys = list.objects.map(o => o.key);
-    if (keys.length) await env.FILES.delete(keys);
-    count += keys.length;
-    cursor = list.truncated ? list.cursor : undefined;
-  } while (cursor);
+  for (const b of buckets(env)) {
+    let cursor;
+    do {
+      const list = await b.list({ prefix, cursor, limit: 1000 });
+      const keys = list.objects.map(o => o.key);
+      if (keys.length) await b.delete(keys);
+      count += keys.length;
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+  }
   return count;
 }
 async function abortUpload(env, f) {
-  if (f.upload_id) {
-    try { await env.FILES.resumeMultipartUpload(key(f.session_id, f.id, 'o'), f.upload_id).abort(); } catch {}
+  if (!f.upload_id) return;
+  for (const b of buckets(env)) {
+    try { await b.resumeMultipartUpload(key(f.session_id, f.id, 'o'), f.upload_id).abort(); } catch {}
   }
+}
+async function getObject(env, k, opts) {
+  for (const b of buckets(env)) {
+    const obj = await b.get(k, opts);
+    if (obj) return obj;
+  }
+  return null;
 }
 /** Xoá mọi file của phiên (R2 + D1) và trả lại dung lượng. */
 async function purgeSession(env, sid) {
@@ -215,11 +228,13 @@ async function cleanup(env) {
     await release(env, f.total);
   }
   // 3. File mồ côi trong R2 (không thuộc phiên còn sống) — lưới an toàn cho giới hạn dung lượng.
-  const top = await env.FILES.list({ prefix: 's/', delimiter: '/', limit: 1000 });
-  for (const p of (top.delimitedPrefixes || []).slice(0, 20)) {
-    const sid = p.slice(2, -1);
-    const s = await env.DB.prepare(`SELECT closed_at, expires_at FROM sessions WHERE id = ?`).bind(sid).first();
-    if (!s || !alive(s)) await deletePrefix(env, p);
+  for (const b of buckets(env)) {
+    const top = await b.list({ prefix: 's/', delimiter: '/', limit: 1000 });
+    for (const p of (top.delimitedPrefixes || []).slice(0, 10)) {
+      const sid = p.slice(2, -1);
+      const s = await env.DB.prepare(`SELECT closed_at, expires_at FROM sessions WHERE id = ?`).bind(sid).first();
+      if (!s || !alive(s)) await deletePrefix(env, p);
+    }
   }
   // 4. Dọn bảng.
   await env.DB.batch([
@@ -502,13 +517,14 @@ async function api(req, env, ctx, url) {
 
 /** Gửi file từ R2 (hỗ trợ tải từng đoạn để xem video). */
 async function serve(env, req, url, f, v) {
-  if ((v === 't' && !f.has_thumb) || (v === 'p' && !f.has_preview)) return fail(404, 'Không có ảnh xem trước.');
+  if (v === 't' && !f.has_thumb) return embeddedThumb(env, f);
+  if (v === 'p' && !f.has_preview) return fail(404, 'Không có ảnh xem trước.');
   const k = key(f.session_id, f.id, v);
   const range = v === 'o' ? parseRange(req.headers.get('range'), f.size) : null;
   if (range === false) {
     return new Response('Range Not Satisfiable', { status: 416, headers: { 'content-range': `bytes */${f.size}` } });
   }
-  const obj = await env.FILES.get(k, range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined);
+  const obj = await getObject(env, k, range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined);
   if (!obj) return fail(404, 'File không còn.');
   const h = new Headers();
   h.set('content-type', v === 'o' ? (f.type || 'application/octet-stream') : 'image/jpeg');
@@ -529,6 +545,57 @@ async function serve(env, req, url, f, v) {
   h.set('content-length', String(obj.size));
   return new Response(obj.body, { headers: h });
 }
+/**
+ * Ảnh thu nhỏ dự phòng khi người gửi không tạo được: lấy ảnh thu nhỏ có sẵn trong EXIF của JPEG
+ * (hoặc trong ảnh JPEG nhúng của file RAF). Chỉ đọc vài chục KB đầu file.
+ */
+async function embeddedThumb(env, f) {
+  const k = key(f.session_id, f.id, 'o');
+  const head = async (offset, length) => {
+    const o = await getObject(env, k, { range: { offset, length } });
+    return o ? new Uint8Array(await o.arrayBuffer()) : null;
+  };
+  let base = 0;
+  let b = await head(0, 98304);
+  if (!b) return fail(404, 'Không có ảnh xem trước.');
+  if (String.fromCharCode(...b.subarray(0, 15)) === 'FUJIFILMCCD-RAW' && b.length >= 92) {
+    const dv = new DataView(b.buffer, b.byteOffset);
+    base = dv.getUint32(84);
+    b = await head(base, 98304);
+    if (!b) return fail(404, 'Không có ảnh xem trước.');
+  }
+  const t = exifThumbRange(b);
+  if (!t) return fail(404, 'Không có ảnh xem trước.');
+  return new Response(b.slice(t[0], t[0] + t[1]), {
+    headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' },
+  });
+}
+function exifThumbRange(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b.length < 4 || dv.getUint16(0) !== 0xFFD8) return null;
+  for (let p = 2; p + 10 < b.length;) {
+    const m = dv.getUint16(p), len = dv.getUint16(p + 2);
+    if (m === 0xFFE1 && dv.getUint32(p + 4) === 0x45786966) {
+      const t = p + 10, le = dv.getUint16(t) === 0x4949;
+      const u16 = o => dv.getUint16(t + o, le), u32 = o => dv.getUint32(t + o, le);
+      try {
+        const ifd0 = u32(4), ifd1 = u32(ifd0 + 2 + u16(ifd0) * 12);
+        if (!ifd1) return null;
+        let off = 0, size = 0;
+        for (let i = 0, n = u16(ifd1); i < n; i++) {
+          const e = ifd1 + 2 + i * 12, tag = u16(e);
+          if (tag === 0x0201) off = u32(e + 8);
+          if (tag === 0x0202) size = u32(e + 8);
+        }
+        return off && size && t + off + size <= b.length ? [t + off, size] : null;
+      } catch { return null; }
+    }
+    if ((m & 0xFF00) !== 0xFF00) return null;
+    p += 2 + len;
+  }
+  return null;
+}
+
 function parseRange(header, size) {
   if (!header) return null;
   const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
