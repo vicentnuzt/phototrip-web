@@ -6,13 +6,12 @@ Không phải nơi lưu trữ: ảnh chính luôn nằm trên thiết bị của
 - Người có mã PIN tạo phiên (1, 3 hoặc 7 ngày), gửi link / mã QR cho người kia. Mỗi phiên chỉ 2 người.
 - Hai người cùng gửi ảnh lên song song và tải ảnh của nhau về (máy tính: lưu thẳng vào thư mục; iPhone: lưu vào app Ảnh).
 - Người tạo đóng phiên sớm được; khi đóng hoặc hết hạn, mọi file bị xoá.
-- Tổng dung lượng mọi phiên ≤ 9,5 GB (`LIMIT_BYTES`), để luôn nằm trong 10 GB miễn phí của Cloudflare R2.
+- Tổng dung lượng mọi phiên ≤ 9 GB (`LIMIT_BYTES`). 10 GB miễn phí của Cloudflare R2 tính chung cho cả tài khoản, nên chừa 1 GB cho các bucket khác.
 
 ## Cài lên Cloudflare (một lần)
 
-1. Cloudflare → **R2 Object Storage** → bật R2 (Cloudflare có thể yêu cầu thêm thẻ để xác minh; dưới 10 GB vẫn miễn phí).
+1. R2 bucket `phototrip-share-files` và D1 database `phototrip-share` đã được tạo sẵn.
 2. Cloudflare → **Workers & Pages** → **Create** → **Import a repository** → chọn repo này, nhánh `share` → **Deploy**.
-   Lần deploy đầu, Cloudflare tự tạo R2 bucket `phototrip-share-files` và D1 database `phototrip-share`.
 3. Mở địa chỉ `https://phototrip-share.<tên-tài-khoản>.workers.dev` và **đặt mã PIN ngay** (chỉ làm một lần).
    Hoặc đặt sẵn secret `CREATE_PIN` trong Settings → Variables and Secrets của Worker.
 
