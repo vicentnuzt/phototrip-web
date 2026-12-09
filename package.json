@@ -1,0 +1,13 @@
+{
+  "name": "phototrip-share",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Trạm trung chuyển ảnh gốc tạm thời giữa 2 thiết bị (Cloudflare Workers + R2 + D1)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.172.1"
+  }
+}

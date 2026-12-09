@@ -1,0 +1,25 @@
+{
+  // PhotoTrip Share — Cloudflare Worker + R2 (file) + D1 (thông tin phiên)
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "phototrip-share",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // R2 bucket và D1 database được Cloudflare tự tạo ở lần deploy đầu tiên.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "phototrip-share-files" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "phototrip-share" }],
+  // Mỗi giờ dọn phiên hết hạn và tải lên dở dang.
+  "triggers": { "crons": ["17 * * * *"] },
+  "vars": {
+    // Tổng dung lượng tối đa của mọi phiên (byte). 9,5 GB để luôn dưới 10 GB miễn phí của R2.
+    "LIMIT_BYTES": "9500000000",
+    "MAX_DAYS": "7"
+  },
+  "observability": { "enabled": true }
+}
