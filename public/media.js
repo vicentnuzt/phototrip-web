@@ -59,7 +59,29 @@ async function tiffPreview(file) {
     return head.getUint16(0) === 0xFFD8 ? file.slice(best.off, best.off + best.len, 'image/jpeg') : null;
   } catch { return null; }
 }
-const rawPreview = file => (extOf(file.name) === 'raf' ? rafPreview(file) : tiffPreview(file));
+/* Nhận dạng file theo nội dung (không tin đuôi file: ví dụ iPhone có thể đặt tên ".jpeg" cho ảnh RAW). */
+async function sniff(file) {
+  try {
+    const b = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const str = (a, n) => String.fromCharCode(...b.subarray(a, a + n));
+    if (b[0] === 0xFF && b[1] === 0xD8) return 'jpeg';
+    if (str(0, 15) === 'FUJIFILMCCD-RAW') return 'raf';
+    if (str(0, 2) === 'II' || str(0, 2) === 'MM') return 'tiff'; // DNG, NEF, CR2, ARW, RW2, ORF, PEF…
+    if (str(4, 4) === 'ftyp') {
+      const brand = str(8, 4);
+      if (brand === 'crx ') return 'cr3';
+      if (/^(heic|heix|hevc|mif1|msf1|avif)$/.test(brand)) return 'heif';
+      return 'video';
+    }
+  } catch {}
+  return null;
+}
+async function rawPreview(file) {
+  const t = await sniff(file);
+  if (t === 'raf') return rafPreview(file);
+  if (t === 'tiff') return tiffPreview(file);
+  return null;
+}
 
 /* ---------- EXIF: ngày chụp ---------- */
 function exifDate(v, t, le) {
@@ -125,9 +147,9 @@ async function mp4Time(file) {
 
 /* ---------- Giải mã và thu nhỏ ---------- */
 /* Kích thước và hướng xoay của JPEG, đọc từ phần đầu file (không giải mã ảnh). */
-async function jpegInfo(blob) {
+async function jpegInfo(blob, size = 393216) {
   try {
-    const v = new DataView(await blob.slice(0, 393216).arrayBuffer());
+    const v = new DataView(await blob.slice(0, size).arrayBuffer());
     if (v.getUint16(0) !== 0xFFD8) return null;
     const out = { width: 0, height: 0, orientation: 1, embedded: [] };
     for (let p = 2; p + 4 <= v.byteLength;) {
@@ -145,6 +167,8 @@ async function jpegInfo(blob) {
       }
       p += 2 + len;
     }
+    // Phần đầu file quá dài (nhiều dữ liệu kèm theo): đọc thêm một lần.
+    if (!out.width && size < blob.size && size < 4194304) return jpegInfo(blob, 4194304);
     return out;
   } catch { return null; }
 }
@@ -280,7 +304,14 @@ function videoThumb(file) {
 
 /** Chuẩn bị thông tin cho một file trước khi gửi: loại, ngày chụp, kích thước, ảnh thu nhỏ và ảnh xem trước. */
 async function prepareMedia(file) {
-  const kind = kindOf(file);
+  let kind = kindOf(file);
+  // Đuôi file nói là ảnh thường nhưng nội dung là RAW (hoặc ngược lại): làm theo nội dung.
+  if (kind === 'jpeg' || kind === 'heif' || kind === 'raw') {
+    const t = await sniff(file);
+    if (t === 'raf' || t === 'tiff' || t === 'cr3') kind = 'raw';
+    else if (t === 'jpeg') kind = 'jpeg';
+    else if (t === 'heif') kind = 'heif';
+  }
   const out = { kind, takenAt: 0, width: 0, height: 0, duration: 0, thumb: null, preview: null };
   try {
     if (kind === 'video') {

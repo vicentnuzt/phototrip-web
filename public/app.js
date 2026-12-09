@@ -588,12 +588,12 @@ function openViewer(list, index) {
     const mine = f.owner === S.state.me.mid;
     const isOwner = S.state.me.role === 'owner';
     const viewable = f.kind === 'jpeg' || (f.kind === 'heif' && IS_IOS);
-    const src = f.has_preview ? mediaUrl(f, 'p') : viewable ? mediaUrl(f, 'o') : (f.has_thumb || f.kind === 'raw') ? mediaUrl(f, 't') : '';
+    const src = f.has_preview ? mediaUrl(f, 'p') : viewable ? mediaUrl(f, 'o') : mediaUrl(f, 't');
     box.innerHTML = `
       <div class="stage">
         ${f.kind === 'video'
           ? `<video src="${mediaUrl(f, 'o')}" controls playsinline preload="metadata" ${f.has_thumb ? `poster="${mediaUrl(f, 't')}"` : ''}></video>`
-          : src ? `<img src="${src}" alt="">` : `<div class="ph big">${esc(extLabel(f.name))}<small>Không xem trước được, vẫn tải được file gốc</small></div>`}
+          : src ? `<img src="${src}" alt="" onerror="if(!this.dataset.t){this.dataset.t=1;this.src='${mediaUrl(f, 't')}'}else{this.outerHTML='<div class=&quot;ph big&quot;>${esc(extLabel(f.name))}<small>Không xem trước được, vẫn tải được file gốc</small></div>'}">` : `<div class="ph big">${esc(extLabel(f.name))}<small>Không xem trước được, vẫn tải được file gốc</small></div>`}
         <button class="nav prev" ${i ? '' : 'hidden'}>‹</button><button class="nav next" ${i < list.length - 1 ? '' : 'hidden'}>›</button>
       </div>
       <div class="info">

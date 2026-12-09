@@ -555,20 +555,61 @@ async function embeddedThumb(env, f) {
     const o = await getObject(env, k, { range: { offset, length } });
     return o ? new Uint8Array(await o.arrayBuffer()) : null;
   };
-  let base = 0;
-  let b = await head(0, 98304);
-  if (!b) return fail(404, 'Không có ảnh xem trước.');
-  if (String.fromCharCode(...b.subarray(0, 15)) === 'FUJIFILMCCD-RAW' && b.length >= 92) {
-    const dv = new DataView(b.buffer, b.byteOffset);
-    base = dv.getUint32(84);
-    b = await head(base, 98304);
-    if (!b) return fail(404, 'Không có ảnh xem trước.');
-  }
-  const t = exifThumbRange(b);
-  if (!t) return fail(404, 'Không có ảnh xem trước.');
-  return new Response(b.slice(t[0], t[0] + t[1]), {
+  const none = () => fail(404, 'Không có ảnh xem trước.');
+  const send = bytes => new Response(bytes, {
     headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' },
   });
+  let b = await head(0, 131072);
+  if (!b || b.length < 16) return none();
+  // RAF: ảnh JPEG nhúng nằm ở vị trí ghi trong header.
+  if (String.fromCharCode(...b.subarray(0, 15)) === 'FUJIFILMCCD-RAW' && b.length >= 92) {
+    b = await head(new DataView(b.buffer, b.byteOffset).getUint32(84), 131072);
+    if (!b) return none();
+  }
+  if (b[0] === 0xFF && b[1] === 0xD8) {
+    const t = exifThumbRange(b);
+    return t ? send(b.slice(t[0], t[0] + t[1])) : none();
+  }
+  // RAW dạng TIFF (DNG, NEF, CR2, ARW, RW2…): chọn ảnh JPEG nhúng nhỏ nhất (nhưng đủ lớn để xem).
+  const cands = tiffJpegs(b).filter(c => c[1] >= 2048 && c[1] <= 1_500_000 && c[0] + c[1] <= f.size).sort((x, y) => x[1] - y[1]);
+  for (const [off, len] of cands.slice(0, 3)) {
+    const j = await head(off, len);
+    if (j && j.length === len && j[0] === 0xFF && j[1] === 0xD8) return send(j);
+  }
+  return none();
+}
+/** Vị trí các ảnh JPEG nhúng trong cấu trúc TIFF (chỉ đọc phần đầu file). */
+function tiffJpegs(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const bo = dv.getUint16(0);
+  if (bo !== 0x4949 && bo !== 0x4D4D) return [];
+  const le = bo === 0x4949, out = [], seen = new Set();
+  const ifd = (off, depth) => {
+    if (!off || off + 2 > b.length || seen.has(off) || depth > 4) return;
+    seen.add(off);
+    const n = dv.getUint16(off, le);
+    let jo = 0, jl = 0, so = 0, sl = 0, comp = 0;
+    for (let i = 0; i < n; i++) {
+      const e = off + 2 + i * 12;
+      if (e + 12 > b.length) break;
+      const tag = dv.getUint16(e, le), type = dv.getUint16(e + 2, le), cnt = dv.getUint32(e + 4, le);
+      const val = type === 3 && cnt === 1 ? dv.getUint16(e + 8, le) : dv.getUint32(e + 8, le);
+      if (tag === 0x0201) jo = val; else if (tag === 0x0202) jl = val;
+      else if (tag === 0x0103) comp = val;
+      else if (tag === 0x0111 && cnt === 1) so = val; else if (tag === 0x0117 && cnt === 1) sl = val;
+      else if (tag === 0x002E && cnt > 1024) out.push([val, cnt]);
+      else if (tag === 0x014A) {
+        if (cnt === 1) ifd(val, depth + 1);
+        else for (let k = 0; k < cnt && val + k * 4 + 4 <= b.length; k++) ifd(dv.getUint32(val + k * 4, le), depth + 1);
+      }
+    }
+    if (jo && jl) out.push([jo, jl]);
+    if ((comp === 6 || comp === 7) && so && sl) out.push([so, sl]);
+    const next = off + 2 + n * 12;
+    if (next + 4 <= b.length) ifd(dv.getUint32(next, le), depth);
+  };
+  ifd(dv.getUint32(4, le), 0);
+  return out;
 }
 function exifThumbRange(b) {
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
